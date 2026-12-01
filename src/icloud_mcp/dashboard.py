@@ -389,11 +389,13 @@ def _esc(v: Any) -> str:
 
 # -- components (each returns HTML; arguments named *_html are already escaped) ----------------------------------------
 def card(title: str = "", body_html: str = "", foot_html: str = "", chip_html: str = "", form: str = "", hidden_html: str = "",
-         link: tuple[str, str] | None = None, attrs: dict[str, str] | None = None) -> str:
+         link: tuple[str, str] | None = None, attrs: dict[str, str] | None = None, head_id: str = "") -> str:
     """One card. form='/dashboard/x' wraps the whole card in a POST form, so its fields and its foot buttons belong together.
-    Buttons act and sit in the foot; link=(label, href) navigates and sits at the right of the head."""
+    Buttons act and sit in the foot; link=(label, href) navigates and sits at the right of the head. head_id gives the
+    heading an id that links and focus can land on."""
     aside = chip_html + (f'<a class="head-link" href="{_esc(link[1])}">{_esc(link[0])} <span aria-hidden="true">›</span></a>' if link else "")
-    head = f'<div class="card-head"><h2>{_esc(title)}</h2>{aside}</div>' if title else ""
+    hid = f' id="{_esc(head_id)}" tabindex="-1"' if head_id else ""
+    head = f'<div class="card-head"><h2{hid}>{_esc(title)}</h2>{aside}</div>' if title else ""
     inner = (head + (f'<div class="card-body">{body_html}</div>' if body_html else "")
              + (f'<div class="card-foot">{foot_html}</div>' if foot_html else ""))
     if form:
@@ -524,9 +526,12 @@ class Dashboard:
         for key, label, href in items:
             cur = ' aria-current="page"' if key == active else ""
             icon = _SVG.format(_ICONS[key])
-            badge = f'<span class="count" aria-label="{n} waiting">{n}</span>' if key == "approvals" and n else ""
-            tabs += f'<a href="{href}"{cur}><span class="ico">{icon}{badge}</span><span>{label}</span></a>'
-            side += f'<a href="{href}"{cur}>{icon}<span>{label}</span>' + (f'<span class="num">{n}</span>' if key == "approvals" and n else "") + "</a>"
+            counted = key == "approvals" and n
+            badge = f'<span class="count" aria-hidden="true">{n}</span>' if counted else ""
+            said = f'<span class="sr-only waiting">, {n} waiting</span>' if counted else ""
+            tabs += f'<a href="{href}"{cur}><span class="ico">{icon}{badge}</span><span>{label}</span>{said}</a>'
+            side += (f'<a href="{href}"{cur}>{icon}<span>{label}</span>' + (f'<span class="num" aria-hidden="true">{n}</span>' if counted else "")
+                     + said + "</a>")
         sidebar = f'<aside class="side">{self.brand()}<nav aria-label="Sections">{side}</nav></aside>'
         topbar = f'<header class="topbar">{self.brand()}{self.state_chip()}</header>'
         banner = f'<p class="banner{" bad" if bad else ""}" role="status">{_esc(flash)}</p>' if flash else ""
@@ -581,7 +586,7 @@ class Dashboard:
         ends = (f'<span>Requested {self.fmt_time(q.created_at)}</span><span>Expires in <b>{self.time_left(q)}</b>, on '
                 f'{self.fmt_time(q.expires_at, with_day=True)}</span>') if detail else f'<span>Expires in</span><b>{self.time_left(q)}</b>'
         return (f'<div class="ttl"><div class="ttl-ends">{ends}</div>'
-                f'<div class="track" role="img" aria-label="{pct}% of the waiting time left"><i style="width:{pct}%"></i></div></div>')
+                f'<div class="track" aria-hidden="true"><i style="width:{pct}%"></i></div></div>')
 
     def fmt_time(self, t: float | None, with_day: bool = False) -> str:
         if not t:
@@ -894,18 +899,20 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
                 preview = (f'<dl>{"".join(f"<dt>{_esc(k)}</dt><dd>{_esc(val)}</dd>" for k, val in v["rows"])}</dl>'
                            + (f'<div class="message">{_esc(v["text"])}</div>' if v["text"] else "") + "".join(hint(x) for x in v["notes"]))
                 if v["needs_override"] or v["warnings"]:
-                    act = link_button("Review", f"/dashboard/approvals?item={key}")
+                    act = link_button("Review", f"/dashboard/approvals?item={key}#request")
                 else:
                     act = (f'<form class="acts" method="post" action="/dashboard/approvals/act" data-title="{_esc(v["title"])}">{csrf}'
                            f'<input type="hidden" name="kind" value="{_esc(src.kind)}"><input type="hidden" name="id" value="{_esc(q.id)}">'
                            f'<input type="hidden" name="sha" value="{_esc(q.sha256)}"><input type="hidden" name="back" value="/dashboard">'
                            + button("Discard", name="action", value="discard") + button(_esc(src.approve_label_for(q) if hasattr(src, "approve_label_for") else src.approve_label), "primary", name="action", value="approve")
                            + "</form>")
-                trs.append(f'<tr data-key="{_esc(key)}"><td><details><summary><b>{_esc(v["title"])}</b>'
-                           f'<span class="row-sub">{_esc(sub.lstrip(" ·"))}</span></summary><div class="preview">{preview}</div></details></td>'
+                trs.append(f'<tr data-key="{_esc(key)}"><th scope="row"><details><summary><b>{_esc(v["title"])}</b>'
+                           f'<span class="row-sub">{_esc(sub.lstrip(" ·"))}</span></summary><div class="preview">{preview}</div></details></th>'
                            f'<td>{chip(v["badge"], "kind")}</td><td>{d.ttl(q)}</td><td>{act}</td></tr>')
             more = hint(f"{n - 5} more on Approvals.") if n > 5 else ""
-            wait_body = ('<table class="waits"><thead><tr><th>Request</th><th>Kind</th><th>Time left</th><th></th></tr></thead>'
+            wait_body = ('<table class="waits"><caption class="sr-only">Requests waiting for your approval</caption><thead><tr>'
+                         '<th scope="col">Request</th><th scope="col">Kind</th><th scope="col">Time left</th>'
+                         '<th scope="col"><span class="sr-only">Actions</span></th></tr></thead>'
                          f'<tbody>{"".join(trs)}</tbody></table>{more}')
         else:
             wait_body = hint("When an agent sends mail, invites someone or writes an iMessage, it waits here until you decide.")
@@ -1007,13 +1014,13 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
             for s2, q2, v2 in waiting:
                 to = next((val for k, val in v2["rows"] if k in ("To", "Will be delivered to", "Guests", "Conversation")), "")
                 cur = ' aria-current="true"' if q2 is q else ""
-                links.append(f'<a href="/dashboard/approvals?item={_esc(s2.kind)}:{_esc(q2.id)}" data-key="{_esc(s2.kind)}:{_esc(q2.id)}"{cur}><span class="q1">{chip(v2["badge"], "kind")}'
+                links.append(f'<a href="/dashboard/approvals?item={_esc(s2.kind)}:{_esc(q2.id)}#request" data-key="{_esc(s2.kind)}:{_esc(q2.id)}"{cur}><span class="q1">{chip(v2["badge"], "kind")}'
                              f'<b>{_esc(v2["title"])}</b><span class="left">expires in {d.time_left(q2)}</span></span>'
                              + (f'<span class="q2">To {_esc(to)}</span>' if to else "") + "</a>")
             queue = f'<nav class="card queue" aria-label="Waiting requests">{"".join(links)}</nav>'
         if total and q is None:
             cards.append(f'<div class="split">{queue}' + card("No longer waiting", hint(
-                "This request was sent, discarded or dropped, maybe in another window. Choose one from the list.")) + "</div>")
+                "This request was sent, discarded or dropped, maybe in another window. Choose one from the list."), head_id="request") + "</div>")
         elif total:
             body = [f'<dl>{"".join(f"<dt>{_esc(k)}</dt><dd>{_esc(val)}</dd>" for k, val in v["rows"])}</dl>']
             if v["warnings"]:
@@ -1033,7 +1040,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
             label = src.approve_label_for(q) if hasattr(src, "approve_label_for") else src.approve_label
             foot = button("Discard", name="action", value="discard") + button(_esc(label), "primary", name="action", value="approve")
             detail = card(v["title"], "".join(body), foot, chip(v["badge"], "kind"), form="/dashboard/approvals/act", hidden_html=hidden,
-                          attrs={"data-key": f"{src.kind}:{q.id}", "data-title": v["title"]})
+                          attrs={"data-key": f"{src.kind}:{q.id}", "data-title": v["title"]}, head_id="request")
             cards.append(f'<div class="split">{queue}{detail}</div>')
         lede = f"{total} waiting. Nothing has left the server yet; what you see is exactly what will be sent." if total else ""
         # the request shown, also when none was picked: a refresh never puts another one in its place unasked

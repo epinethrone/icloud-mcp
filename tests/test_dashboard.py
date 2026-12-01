@@ -483,7 +483,7 @@ async def test_a_request_with_a_warning_is_not_approved_from_the_overview(web, m
     async with client(app) as c:
         await signed_in(c)
         page = (await c.get("/dashboard")).text
-        assert f'href="/dashboard/approvals?item=mail:{qid}">Review</a>' in page and 'value="approve"' not in page
+        assert f'href="/dashboard/approvals?item=mail:{qid}#request">Review</a>' in page and 'value="approve"' not in page
 
 
 async def test_the_page_script_gets_json_answers(web):
