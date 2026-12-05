@@ -3,6 +3,13 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
+## Unreleased
+
+- **The dashboard works better with a screen reader.** The row arrows are no longer read out, the Overview table has a
+  caption and headers, the waiting count is said in words, results and newly arrived requests are announced, focus stays
+  in place through live updates, a request chosen on Approvals is scrolled to and focused, and Undo goes away after its
+  5 seconds even when a screen reader keeps focus on it.
+
 ## 0.13.0
 
 - **Connecting an app works again with the dashboard on.** The styled connect page's `form-action` now lists the

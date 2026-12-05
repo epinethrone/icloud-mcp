@@ -159,7 +159,7 @@
         if (b && !$(".new", b)) { var tag = document.createElement("span"); tag.className = "new"; tag.textContent = "New"; b.appendChild(tag); }
       }
       if (open.indexOf(k) >= 0) { var d = $("details", n); if (d) d.open = true; }
-      if (mark && mark.sel && k === mark.key && !restored) { var f = $(mark.sel, n); if (f) { f.focus(); restored = true; } }
+      if (mark && mark.sel && k === mark.key && !restored) { var f = n.matches(mark.sel) ? n : $(mark.sel, n); if (f) { f.focus(); restored = true; } }
     });
     // focus was in what was replaced (or was dropped by the owner's own action): put it somewhere that makes sense
     if (!restored && (hadFocus || (settle && lost))) { var t = focusTarget(next); if (t) t.focus({ preventScroll: true }); }
