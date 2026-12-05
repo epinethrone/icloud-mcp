@@ -4,7 +4,10 @@
 //     the counts, and on Overview and Approvals loads the page's own address (<main data-live>) again in the background and
 //     swaps in its content. It never reloads or re-requests the address a form was posted to.
 //   - Send posts the request at once and shows the result above the list
-//   - Discard waits 5 seconds with Undo before it is sent; hiding or leaving the page sends it right away
+//   - Discard waits 5 seconds with Undo before it is sent, and as long as Undo has focus or the pointer is on it; hiding or
+//     leaving the page sends it right away
+//   - results, errors and newly arrived requests are spoken through two live regions that exist from the start (one polite,
+//     one for errors), and focus is never left on nothing after the content is swapped
 //   - it registers a service worker (sw.js, caches nothing) so the dashboard can be installed as an app
 (function () {
   "use strict";
@@ -20,6 +23,23 @@
   }
 
   function $(sel, root) { return (root || document).querySelector(sel); }
+
+  // -- what a screen reader hears ------------------------------------------------------------------------------------
+  // The regions are in the page before anything is said, or screen readers miss the first message.
+  function region(attrs) {
+    var el = document.createElement("div");
+    el.className = "sr-only";
+    Object.keys(attrs).forEach(function (k) { el.setAttribute(k, attrs[k]); });
+    document.body.appendChild(el);
+    return el;
+  }
+  var polite = region({ "aria-live": "polite", "aria-atomic": "true" });
+  var urgent = region({ "aria-live": "assertive", "aria-atomic": "true" });
+  function announce(text, bad) {
+    var el = bad ? urgent : polite;
+    el.textContent = "";                                  // the same sentence twice is still spoken twice
+    setTimeout(function () { el.textContent = text; }, 50);
+  }
   function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
   // The page's own address, from a fixed list of paths: the data-live attribute only chooses among them, and its
   // optional item is re-encoded, so nothing read from the page is ever used as a URL.
@@ -56,12 +76,22 @@
     if (!n) { if (b) b.remove(); return; }
     if (!b) { b = document.createElement("span"); b.className = cls; holder.appendChild(b); }
     b.textContent = String(n);
-    if (cls === "count") b.setAttribute("aria-label", n + " waiting");
+    b.setAttribute("aria-hidden", "true");
+  }
+
+  function spokenCount(link, n) {        // the visible number is hidden from screen readers; the link says it in words
+    if (!link) return;
+    var w = $(".waiting", link);
+    if (!n) { if (w) w.remove(); return; }
+    if (!w) { w = document.createElement("span"); w.className = "sr-only waiting"; link.appendChild(w); }
+    w.textContent = ", " + n + " waiting";
   }
 
   function setCount(n) {
     badge($('aside.side a[href="/dashboard/approvals"]'), "num", n);
     badge($('nav.tabs a[href="/dashboard/approvals"] .ico'), "count", n);
+    spokenCount($('aside.side a[href="/dashboard/approvals"]'), n);
+    spokenCount($('nav.tabs a[href="/dashboard/approvals"]'), n);
     document.title = (n ? "(" + n + ") " : "") + document.title.replace(/^\(\d+\) /, "");
   }
 
@@ -84,17 +114,43 @@
   function focusMark() {                 // which control had focus, by its request and its role, to put focus back after a swap
     var a = document.activeElement, holder = a && a.closest && a.closest("main [data-key]");
     if (!holder) return null;
-    return { key: holder.getAttribute("data-key"), sel: a.tagName === "SUMMARY" ? "summary" : a.tagName === "BUTTON" ? 'button[value="' + a.value + '"]' : null };
+    return { key: holder.getAttribute("data-key"),
+             sel: a.tagName === "SUMMARY" ? "summary" : a.tagName === "BUTTON" ? 'button[value="' + a.value + '"]' : a.tagName === "A" ? "a" : null };
+  }
+
+  // Where focus goes when what had it is gone: the open request, else the heading of the list it was in, else the page title.
+  function focusTarget(root) {
+    var list = $(".waits", root), card = list && list.closest(".card");
+    var t = $("#request", root) || (card && $("h2", card)) || $("h1", root);
+    if (t && !t.hasAttribute("tabindex")) t.setAttribute("tabindex", "-1");
+    return t;
+  }
+
+  function newcomers(main, before) {    // "New request waiting: Lunch." for requests that were not on the page before
+    var seen = {}, names = [];
+    $$("[data-key]", main).forEach(function (n) {
+      var k = n.getAttribute("data-key");
+      if (before.indexOf(k) >= 0 || seen[k] || n.tagName === "FORM") return;
+      seen[k] = true;
+      var b = $("b", n);
+      names.push(b ? b.firstChild && b.firstChild.nodeType === 3 ? b.firstChild.nodeValue : b.textContent : "");
+    });
+    if (!names.length) return;
+    var end = /[.?!…]$/.test(names[names.length - 1]) ? "" : ".";
+    announce(names.length === 1 ? "New request waiting: " + names[0] + end : names.length + " new requests waiting: " + names.join(", ") + end);
   }
 
   function swap(doc, settle) {
     var main = $("main"), next = $("main", doc);
     if (!main || !next || !main.hasAttribute("data-live")) return;
+    var active = document.activeElement, hadFocus = !!(active && active !== document.body && main.contains(active));
+    var lost = !active || active === document.body;
     var before = keys(main), mark = focusMark(), open = $$("details[open]", main).map(function (d) {
       var row = d.closest("[data-key]");
       return row && row.getAttribute("data-key");
     });
     main.replaceWith(next);
+    var restored = false;
     $$("[data-key]", next).forEach(function (n) {
       var k = n.getAttribute("data-key");
       if (before.indexOf(k) < 0 && n.tagName !== "FORM") {
@@ -103,8 +159,11 @@
         if (b && !$(".new", b)) { var tag = document.createElement("span"); tag.className = "new"; tag.textContent = "New"; b.appendChild(tag); }
       }
       if (open.indexOf(k) >= 0) { var d = $("details", n); if (d) d.open = true; }
-      if (mark && mark.sel && k === mark.key) { var f = $(mark.sel, n); if (f) f.focus(); }
+      if (mark && mark.sel && k === mark.key && !restored) { var f = n.matches(mark.sel) ? n : $(mark.sel, n); if (f) { f.focus(); restored = true; } }
     });
+    // focus was in what was replaced (or was dropped by the owner's own action): put it somewhere that makes sense
+    if (!restored && (hadFocus || (settle && lost))) { var t = focusTarget(next); if (t) t.focus({ preventScroll: true }); }
+    newcomers(next, before);
     putNotice();
     if (settle) {                        // after the owner's own action the next request moves up: no Send by the same tap
       var fresh = $$("button[value=approve]", next);
@@ -167,12 +226,12 @@
   function say(text, bad) {
     notice = document.createElement("p"); noticeAt = Date.now();
     notice.className = "banner " + (bad ? "bad" : "ok");
-    notice.setAttribute("role", bad ? "alert" : "status");
     var t = document.createElement("span"); t.textContent = text; notice.appendChild(t);
     var w = document.createElement("span"); w.className = "when num";
     w.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     notice.appendChild(w);
     putNotice();
+    announce(text, bad);
   }
 
   // Resolves to the server's JSON answer, or to null when the server refused the form before acting on it (signed out,
@@ -194,31 +253,67 @@
   // -- Discard with Undo --------------------------------------------------------------------------------------------
   var toast = null;
 
+  // Discard puts focus on Undo, so Enter undoes. The 5 seconds pause while the owner has moved to Undo themselves (Tab
+  // or the pointer), not because the page put focus there: a screen reader keeps focus where it was put, and the
+  // discard would then never happen. Moving on starts the 5 seconds again.
+  var held = { focus: false, hover: false };
+  var placing = false;                   // true while the page itself moves focus to Undo
+
+  function arm() {                       // (re)start the 5 seconds, unless Undo is being held
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    var bar = $(".toast-bar i", toast);
+    bar.style.transition = "none"; bar.style.width = "100%";
+    void bar.offsetWidth;                                    // restart the bar's animation
+    if (held.focus || held.hover) return;
+    bar.style.transition = "width " + UNDO + "ms linear"; bar.style.width = "0%";
+    pending.timer = setTimeout(function () { commitDiscard(false); }, UNDO);
+  }
+
   function showToast(title) {
     if (!toast) {
       toast = document.createElement("div");
       toast.className = "toast";
-      toast.setAttribute("role", "status");
       toast.innerHTML = '<div class="toast-row"><p></p><button type="button">Undo</button></div><div class="toast-bar" aria-hidden="true"><i></i></div>';
       $("button", toast).addEventListener("click", undo);
+      toast.addEventListener("focusin", function () { if (placing) return; held.focus = true; arm(); });
+      toast.addEventListener("focusout", function (e) { if (!toast.contains(e.relatedTarget)) { held.focus = false; arm(); } });
+      toast.addEventListener("pointerenter", function () { held.hover = true; arm(); });
+      toast.addEventListener("pointerleave", function () { held.hover = false; arm(); });
       document.body.appendChild(toast);
     }
-    $("p", toast).textContent = "Discarded “" + title + "”. Nothing was sent.";
-    var bar = $(".toast-bar i", toast);
-    bar.style.transition = "none"; bar.style.width = "100%";
+    var text = "Discarded “" + title + "”. Nothing was sent.";
+    $("p", toast).textContent = text;
     toast.hidden = false;
-    void bar.offsetWidth;                                    // restart the bar's animation
-    bar.style.transition = "width " + UNDO + "ms linear"; bar.style.width = "0%";
+    announce(text + " Undo for 5 seconds.");
+    held.focus = false;
+    placing = true;
+    $("button", toast).focus({ preventScroll: true });       // the Discard button just went away with its request
+    placing = false;
+    arm();
   }
 
-  function hideToast() { if (toast) toast.hidden = true; }
+  function hideToast() {
+    if (!toast) return;
+    var had = toast.contains(document.activeElement);
+    toast.hidden = true;
+    held.focus = held.hover = false;
+    return had;
+  }
 
   function undo() {
     if (!pending) return;
     clearTimeout(pending.timer);
-    setGone(pending.row, false);
+    var row = pending.row;
+    setGone(row, false);
     pending = null;
     hideToast();
+    announce("Undone. It is still waiting.");
+    $$("[data-key]").some(function (n) {                    // back to the Discard button it came from
+      var b = n.getAttribute("data-key") === row && $('button[value="discard"]', n);
+      if (b && b.offsetParent) { b.focus(); return true; }
+      return false;
+    });
   }
 
   function leave(key) {                  // after acting on the request open on Approvals, show the list, not “no longer waiting”
@@ -241,7 +336,7 @@
     if (!p) return;
     clearTimeout(p.timer);
     pending = null;
-    hideToast();
+    if (hideToast() && !keepalive) { var t = focusTarget(document); if (t) t.focus({ preventScroll: true }); }
     var sent = post(p.data, keepalive);
     if (keepalive) { flushed = true; sent.catch(function () {}); return; }   // the next poll shows what the server did with it
     sent.then(function (res) {
@@ -266,7 +361,7 @@
     if (action === "discard") {
       if (pending) commitDiscard(false);                     // one Undo at a time; the earlier one goes through now
       setGone(row, true);
-      pending = { data: data, row: row, timer: setTimeout(function () { commitDiscard(false); }, UNDO) };
+      pending = { data: data, row: row, timer: null };
       showToast(title);
       return;
     }
@@ -284,6 +379,13 @@
       refresh(true);
     });
   }, true);
+
+  if (location.hash === "#request") { var r = $("#request"); if (r) r.focus(); }
+
+  // a result drawn by the server (a form posted without scripts) is in the page from the start, where a status role is
+  // not spoken: say it once through the live region
+  var drawn = $("main .stack > .banner");
+  if (drawn) setTimeout(function () { announce(drawn.textContent, drawn.classList.contains("bad")); }, 400);
 
   start();
 })();
