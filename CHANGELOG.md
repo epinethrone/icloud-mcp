@@ -5,6 +5,23 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Mac helper 0.9.0: reminders can carry a link, tags and a location.** `reminder_create` and `reminder_update` take
+  `url` (an http(s) link shown on the reminder; `""` clears it on update), `tags` (single words, stored as #hashtags in
+  the notes, which the Reminders app indexes) and a location alarm (`location_latitude` and `location_longitude`,
+  `location_title`, `location_radius_meters`, `location_proximity` arrive/leave; `clear_location` removes it on
+  update). The list view shows the URL and the location alarm in alerts. Subtasks, flags, assigning a reminder to a
+  person and image attachments have no EventKit API behind them, so they are not offered: `EKReminder` has no
+  parent/child, flagged, assignee or attachment property, and `EKCalendarItem.attendees` is read-only.
+
+- **Mac helper 0.9.1: the URL field the Reminders app shows now works.** EKCalendarItem.url is not displayed by
+  the Mac app (confirmed Apple limitation), so the helper now also writes the URL as a REMURLAttachment through the
+  private ReminderKit framework (port of go-eventkit's bridge), guarded so it falls back to EKCalendarItem.url when the
+  private API is unavailable. The list view prefers the attachment URL. A diagnostic `reminder_url_attachment`
+  operation reads the attachment directly.
+
+- **Review fixes on the 0.9.0 change.** An empty URL is accepted as "clear" and never validated as an address;
+  tag dedupe splits on any whitespace, not only spaces; the location radius is clamped to the system maximum.
+
 - **The dashboard works better with a screen reader.** The row arrows are no longer read out, the Overview table has a
   caption and headers, the waiting count is said in words, results and newly arrived requests are announced, focus stays
   in place through live updates, a request chosen on Approvals is scrolled to and focused, and Undo goes away after its

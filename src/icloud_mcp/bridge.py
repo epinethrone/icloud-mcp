@@ -56,6 +56,13 @@ OP_MIN_HELPER: dict[str, str] = {
                                                ("reminder_create", ("repeat", "alerts_before", "alerts_at")),
                                                ("reminder_update", ("repeat", "clear_repeat", "alerts_before", "alerts_at")))
        for arg in args},
+    # 0.9.0: URL, tags and location alarms on reminders
+    **{f"{op}.{arg}": "0.9.0" for op, args in (("reminder_create", ("url", "tags", "location_latitude", "location_longitude",
+                                                     "location_title", "location_radius_meters", "location_proximity")),
+                                               ("reminder_update", ("url", "tags", "location_latitude", "location_longitude",
+                                                                    "location_title", "location_radius_meters", "location_proximity",
+                                                                    "clear_location")))
+       for arg in args},
 }
 
 
@@ -80,10 +87,17 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
                        "completed_before": ("iso", False, 40)},
     "reminder_create": {"title": ("str", True, 500), "list": ("str", False, 200), "list_id": ("str", False, 200), "notes": ("str", False, 20000), "due": ("iso", False, 40),
                         "priority": ("int", False, 9), "repeat": ("str", False, 300), "alerts_before": ("str", False, 200),
-                        "alerts_at": ("str", False, 600)},
+                        "alerts_at": ("str", False, 600), "url": ("str", False, 2000), "tags": ("str", False, 500),
+                        "location_latitude": ("str", False, 20), "location_longitude": ("str", False, 20),
+                        "location_title": ("str", False, 200), "location_radius_meters": ("int", False, 100000),
+                        "location_proximity": ("str", False, 6)},
     "reminder_update": {"id": ("str", True, 500), "title": ("str", False, 500), "notes": ("str", False, 20000), "due": ("iso", False, 40),
                         "clear_due": ("bool", False, 0), "priority": ("int", False, 9), "repeat": ("str", False, 300),
-                        "clear_repeat": ("bool", False, 0), "alerts_before": ("str", False, 200), "alerts_at": ("str", False, 600)},
+                        "clear_repeat": ("bool", False, 0), "alerts_before": ("str", False, 200), "alerts_at": ("str", False, 600),
+                        "url": ("str", False, 2000), "tags": ("str", False, 500),
+                        "location_latitude": ("str", False, 20), "location_longitude": ("str", False, 20),
+                        "location_title": ("str", False, 200), "location_radius_meters": ("int", False, 100000),
+                        "location_proximity": ("str", False, 6), "clear_location": ("bool", False, 0)},
     "reminder_complete": {"id": ("str", True, 500), "completed": ("bool", False, 0)},
     "reminder_delete": {"id": ("str", True, 500)},
     "reminder_move": {"id": ("str", True, 500), "list": ("str", False, 200), "list_id": ("str", False, 200)},

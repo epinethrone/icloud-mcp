@@ -32,7 +32,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-VERSION = "0.8.1"
+VERSION = "0.9.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPS_DIR = os.path.join(HERE, "ops")
 DEFAULT_CONFIG = os.path.expanduser("~/.config/icloud-mac-helper/config.json")
@@ -49,10 +49,17 @@ OPS = {
                        "completed_before": ("iso", False, 40)},
     "reminder_create": {"title": ("str", True, 500), "list": ("str", False, 200), "list_id": ("str", False, 200), "notes": ("str", False, 20000), "due": ("iso", False, 40),
                         "priority": ("int", False, 9), "repeat": ("str", False, 300), "alerts_before": ("str", False, 200),
-                        "alerts_at": ("str", False, 600)},
+                        "alerts_at": ("str", False, 600), "url": ("str", False, 2000), "tags": ("str", False, 500),
+                        "location_latitude": ("str", False, 20), "location_longitude": ("str", False, 20),
+                        "location_title": ("str", False, 200), "location_radius_meters": ("int", False, 100000),
+                        "location_proximity": ("str", False, 6)},
     "reminder_update": {"id": ("str", True, 500), "title": ("str", False, 500), "notes": ("str", False, 20000), "due": ("iso", False, 40),
                         "clear_due": ("bool", False, 0), "priority": ("int", False, 9), "repeat": ("str", False, 300),
-                        "clear_repeat": ("bool", False, 0), "alerts_before": ("str", False, 200), "alerts_at": ("str", False, 600)},
+                        "clear_repeat": ("bool", False, 0), "alerts_before": ("str", False, 200), "alerts_at": ("str", False, 600),
+                        "url": ("str", False, 2000), "tags": ("str", False, 500),
+                        "location_latitude": ("str", False, 20), "location_longitude": ("str", False, 20),
+                        "location_title": ("str", False, 200), "location_radius_meters": ("int", False, 100000),
+                        "location_proximity": ("str", False, 6), "clear_location": ("bool", False, 0)},
     "reminder_complete": {"id": ("str", True, 500), "completed": ("bool", False, 0)},
     "reminder_delete": {"id": ("str", True, 500)},
     "reminder_move": {"id": ("str", True, 500), "list": ("str", False, 200), "list_id": ("str", False, 200)},
@@ -583,6 +590,29 @@ def selftest_write():
         if rid:
             ok, r2, e = run_op("reminder_delete", {"id": rid}, 120)
             step("reminder_delete (cleanup)", ok, None if ok else e)
+
+    # 0.9.0: a reminder with a URL, tags and a location alarm, read back and updated, then removed
+    rid = None
+    try:
+        ok, r, e = run_op("reminder_create", {"title": stamp + " url", "notes": "temporary, safe to delete",
+                                              "url": "https://example.com/pay", "tags": "selftest,vgz",
+                                              "location_latitude": "52.0907", "location_longitude": "5.1214",
+                                              "location_title": "Utrecht", "location_radius_meters": 100,
+                                              "location_proximity": "arrive"}, 120)
+        if step("reminder_create with url, tags and location",
+                 ok and r.get("url") == "https://example.com/pay" and "#selftest" in r.get("notes", "")
+                 and any("location" in a for a in r.get("alerts", [])), None if ok else e):
+            rid = r["id"]
+            ok, r2, e = run_op("reminder_update", {"id": rid, "url": "https://example.com/paid", "tags": "done"}, 120)
+            step("reminder_update changes url and adds a tag",
+                 ok and r2.get("url") == "https://example.com/paid" and "#done" in r2.get("notes", ""), None if ok else e)
+            ok, r2, e = run_op("reminder_update", {"id": rid, "clear_location": True}, 120)
+            step("reminder_update clears the location alarm",
+                 ok and not any("location" in a for a in r2.get("alerts", [])), None if ok else e)
+    finally:
+        if rid:
+            ok, r2, e = run_op("reminder_delete", {"id": rid}, 120)
+            step("reminder_delete (url/location cleanup)", ok, None if ok else e)
 
     # 0.5.0: a scratch list holding a repeating reminder with two alerts, completed and listed as done, then list renamed and deleted
     lid = None

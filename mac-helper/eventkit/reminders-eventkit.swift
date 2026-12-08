@@ -13,6 +13,9 @@
 
 import EventKit
 import Foundation
+import CoreLocation
+import ObjectiveC
+import Darwin
 
 // MARK: - Output helpers
 
@@ -196,6 +199,191 @@ func dueISO(_ comps: DateComponents?) -> String? {
     return f.string(from: date)
 }
 
+// MARK: - URL, location and tags
+//
+// What the Reminders app shows that EventKit also exposes, and what it does not: a location reminder is an alarm with
+// a structured location and a proximity (arrive/leave); tags are #hashtags in the notes, which the app indexes (there
+// is no tags field anywhere). EKCalendarItem.url is a real field but the Mac app never shows it (confirmed Apple
+// limitation, 2026-12-08: BRO3886/rem issue #26, go-eventkit): the app's URL field is a REMURLAttachment on the
+// underlying REMReminder in the private ReminderKit framework, written by the bridge below. EKCalendarItem.url is still
+// set as well: iOS does show it, and it is the fallback when the bridge cannot run. Subtasks, flags, assigning a
+// reminder to a person and image attachments have no EventKit API at all: EKReminder has no parent/child, flagged,
+// assignee or attachment property, and EKCalendarItem.attendees is read-only. Those are Reminders-app-only features
+// and are not implemented here.
+
+/// A URL for the reminder (EKCalendarItem.url, plus the REMURLAttachment the Mac app shows — see the bridge below).
+/// Only http(s), with a host, at most 2000 characters; anything else is refused rather than stored half-understood.
+func parseURL(_ s: String) -> URL {
+    guard s.count <= 2000, let url = URL(string: s), let scheme = url.scheme?.lowercased(),
+          (scheme == "http" || scheme == "https"), let host = url.host, !host.isEmpty else {
+        fail("url must be an http(s) address")
+    }
+    return url
+}
+
+// MARK: - ReminderKit URL bridge (private API)
+//
+// Port of go-eventkit's ReminderKit bridge (reminders/bridge_darwin.m): load the private framework at runtime, pull
+// the REMReminder out of the EKReminder via backingObject._remObject, and write the attachment through a REMSaveRequest.
+// Every step is guarded by respondsToSelector/isKindOfClass checks, so it silently no-ops (false/nil) if Apple changes
+// the private API in a future macOS release; callers always fall back to EKCalendarItem.url. The write must happen
+// AFTER the EventKit save, on a freshly re-fetched reminder, so the REMReminder exists.
+
+/// True when the private ReminderKit framework loads on this macOS. Checked once per process (one process per op).
+let reminderKitLoaded: Bool = {
+    let h1 = dlopen("/System/Library/PrivateFrameworks/ReminderKit.framework/ReminderKit", RTLD_NOW | RTLD_LAZY)
+    let h2 = dlopen("/System/Library/PrivateFrameworks/ReminderKitInternal.framework/ReminderKitInternal", RTLD_NOW | RTLD_LAZY)
+    return h1 != nil && h2 != nil
+}()
+
+/// Walk a class and its superclasses for an ivar by name (the private layout puts _remObject on a superclass).
+func findIvar(_ cls: AnyClass, _ name: String) -> Ivar? {
+    var c: AnyClass? = cls
+    while let k = c {
+        if let v = class_getInstanceVariable(k, name) { return v }
+        c = class_getSuperclass(k)
+    }
+    return nil
+}
+
+/// The REMReminder behind an EKReminder, via backingObject._remObject. nil when the private layout changed.
+func remReminder(from r: EKReminder) -> NSObject? {
+    let sel = NSSelectorFromString("backingObject")
+    guard r.responds(to: sel),
+          let bo = r.perform(sel)?.takeUnretainedValue() as? NSObject,
+          let ivar = findIvar(type(of: bo), "_remObject"),
+          let remObj = object_getIvar(bo, ivar) as? NSObject,
+          let remClass = objc_getClass("REMReminder") as? AnyClass,
+          remObj.isKind(of: remClass) else { return nil }
+    return remObj
+}
+
+/// The REMStore behind a REMReminder: ivar _store first, then the -store method.
+func remStore(from remReminder: NSObject) -> NSObject? {
+    guard let storeClass = objc_getClass("REMStore") as? AnyClass else { return nil }
+    if let ivar = findIvar(type(of: remReminder), "_store"),
+       let s = object_getIvar(remReminder, ivar) as? NSObject, s.isKind(of: storeClass) { return s }
+    let sel = NSSelectorFromString("store")
+    if remReminder.responds(to: sel),
+       let s = remReminder.perform(sel)?.takeUnretainedValue() as? NSObject, s.isKind(of: storeClass) { return s }
+    return nil
+}
+
+/// The URL the Reminders app shows, read from the REMURLAttachment. nil when there is none or the bridge is unavailable.
+func readURLAttachment(from r: EKReminder) -> String? {
+    guard reminderKitLoaded, let rem = remReminder(from: r) else { return nil }
+    let ctxSel = NSSelectorFromString("attachmentContext")
+    guard rem.responds(to: ctxSel),
+          let ctx = rem.perform(ctxSel)?.takeUnretainedValue() as? NSObject else { return nil }
+    let attsSel = NSSelectorFromString("urlAttachments")
+    guard ctx.responds(to: attsSel),
+          let atts = ctx.perform(attsSel)?.takeUnretainedValue() as? NSArray,
+          atts.count > 0,
+          let first = atts.firstObject as? NSObject else { return nil }
+    let urlSel = NSSelectorFromString("url")
+    guard first.responds(to: urlSel),
+          let u = first.perform(urlSel)?.takeUnretainedValue() else { return nil }
+    if let nsurl = u as? NSURL { return nsurl.absoluteString }
+    if let s = u as? String { return s }
+    return nil
+}
+
+/// Write (or clear, when url is nil/empty) the URL attachment the Reminders app shows. Best-effort: false when the
+/// private API is unavailable or any step fails; the caller keeps EKCalendarItem.url as the fallback.
+func writeURLAttachment(_ ekReminder: EKReminder, _ url: String?) -> Bool {
+    guard reminderKitLoaded,
+          let rem = remReminder(from: ekReminder),
+          let store = remStore(from: rem),
+          let saveReqClass = objc_getClass("REMSaveRequest") as? AnyClass,
+          let uninit = class_createInstance(saveReqClass, 0) as? NSObject else { return false }
+    let initSel = NSSelectorFromString("initWithStore:")
+    guard uninit.responds(to: initSel),
+          let saveReq = uninit.perform(initSel, with: store)?.takeUnretainedValue() as? NSObject else { return false }
+    let updateSel = NSSelectorFromString("updateReminder:")
+    guard saveReq.responds(to: updateSel),
+          let changeItem = saveReq.perform(updateSel, with: rem)?.takeUnretainedValue() as? NSObject else { return false }
+    let ctxSel = NSSelectorFromString("attachmentContext")
+    guard changeItem.responds(to: ctxSel),
+          let attachCtx = changeItem.perform(ctxSel)?.takeUnretainedValue() as? NSObject else { return false }
+    if let url = url, !url.isEmpty {
+        let setSel = NSSelectorFromString("setURLAttachmentWithURL:")
+        guard attachCtx.responds(to: setSel), let u = NSURL(string: url) else { return false }
+        _ = attachCtx.perform(setSel, with: u)
+    } else {
+        let removeSel = NSSelectorFromString("removeURLAttachments")
+        guard attachCtx.responds(to: removeSel) else { return false }
+        _ = attachCtx.perform(removeSel)
+    }
+    let saveSel = NSSelectorFromString("saveSynchronouslyWithError:")
+    guard saveReq.responds(to: saveSel),
+          let method = class_getInstanceMethod(type(of: saveReq), saveSel) else { return false }
+    // saveSynchronouslyWithError: returns BOOL with an NSError** out-param, which perform(_:) cannot express:
+    // call its implementation directly.
+    typealias SaveSyncFn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>) -> Bool
+    let fn = unsafeBitCast(method_getImplementation(method), to: SaveSyncFn.self)
+    var err: NSError?
+    return fn(saveReq, saveSel, &err)
+}
+
+func parseLatitude(_ s: String) -> Double {
+    guard let v = Double(s), v >= -90, v <= 90 else { fail("location_latitude must be a number from -90 to 90") }
+    return v
+}
+
+func parseLongitude(_ s: String) -> Double {
+    guard let v = Double(s), v >= -180, v <= 180 else { fail("location_longitude must be a number from -180 to 180") }
+    return v
+}
+
+/// A location alarm: fires on arriving at (or leaving) a place. nil when no location argument was given at all; fails
+/// when only some of them were given, so a half-described place is never stored. Radius 0 means the system default.
+func makeLocationAlarm(lat: String?, lon: String?, title: String?, radius: Int?, proximity: String?) -> EKAlarm? {
+    guard lat != nil || lon != nil || title != nil || radius != nil || proximity != nil else { return nil }
+    guard let latS = lat, let lonS = lon else { fail("location needs both location_latitude and location_longitude") }
+    if let radius = radius, radius < 0 || radius > 100000 { fail("location_radius_meters must be 0 to 100000") }
+    let prox: EKAlarmProximity
+    switch (proximity ?? "arrive").lowercased() {
+    case "arrive": prox = .enter
+    case "leave": prox = .leave
+    default: fail("location_proximity must be 'arrive' or 'leave'")
+    }
+    let place = EKStructuredLocation(title: title ?? "")
+    place.geoLocation = CLLocation(latitude: parseLatitude(latS), longitude: parseLongitude(lonS))
+    place.radius = min(Double(radius ?? 0), 100000)
+    let alarm = EKAlarm()
+    alarm.structuredLocation = place
+    alarm.proximity = prox
+    return alarm
+}
+
+func existingLocationAlarm(_ r: EKReminder) -> EKAlarm? {
+    (r.alarms ?? []).first { $0.structuredLocation != nil }
+}
+
+/// What a location alarm reads back as, for the alerts list.
+func locationJSON(_ alarm: EKAlarm) -> [String: Any]? {
+    guard let place = alarm.structuredLocation, let geo = place.geoLocation else { return nil }
+    return ["title": place.title ?? "", "latitude": geo.coordinate.latitude, "longitude": geo.coordinate.longitude,
+            "radius": place.radius, "proximity": alarm.proximity == .leave ? "leave" : "arrive"]
+}
+
+/// A `tags` argument ("finance,vgz") appends any missing #tag to the notes, so the app indexes it. It never removes
+/// tags: edit the notes to do that. Tags are single words without spaces, # or commas.
+func applyTags(_ notes: String?, _ tagsArg: String) -> String {
+    let tags = tagsArg.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    for t in tags {
+        guard !t.isEmpty, t.rangeOfCharacter(from: .whitespaces) == nil, !t.contains("#"), !t.contains(",") else {
+            fail("tags must be comma-separated words without spaces, # or commas")
+        }
+    }
+    var out = notes ?? ""
+    let have = Set(out.split { $0 == " " || $0 == "\t" || $0 == "\n" }.map { $0.lowercased() })
+    for t in tags where !have.contains("#" + t.lowercased()) {
+        out += (out.isEmpty ? "" : " ") + "#" + t
+    }
+    return out
+}
+
 // MARK: - Lists and reminders
 
 func allLists() -> [EKCalendar] { store.calendars(for: .reminder) }
@@ -224,8 +412,10 @@ func reminderJSON(_ r: EKReminder) -> [String: Any] {
     var out: [String: Any] = ["id": bareId(r.calendarItemIdentifier), "title": r.title ?? "", "notes": r.notes ?? "", "completed": r.isCompleted,
             "due": jsonOrNull(dueISO(r.dueDateComponents)), "priority": r.priority,
             "list": r.calendar.title, "list_id": r.calendar.calendarIdentifier, "account": r.calendar.source.title]
+    if let u = readURLAttachment(from: r) ?? r.url?.absoluteString { out["url"] = u }
     if let rule = r.recurrenceRules?.first { out["repeat"] = ruleText(rule) }
     let alerts: [[String: Any]] = (r.alarms ?? []).compactMap { a in
+        if let loc = locationJSON(a) { return ["location": loc] }
         if let d = a.absoluteDate { return ["at": isoZ(d)] }
         return ["minutes_before": Int((-a.relativeOffset / 60).rounded())]
     }
@@ -372,10 +562,12 @@ func dueAlarm(_ r: EKReminder) -> EKAlarm? {
     return (r.alarms ?? []).first { a in a.absoluteDate.map { abs($0.timeIntervalSince(due)) < 1 } ?? false }
 }
 
-func applyAlarms(_ r: EKReminder, _ new: [EKAlarm]) {
+func applyAlarms(_ r: EKReminder, _ new: [EKAlarm], keepLocation: Bool = true) {
     let keep = dueAlarm(r)
+    let keepLoc = keepLocation ? existingLocationAlarm(r) : nil
     for a in r.alarms ?? [] { r.removeAlarm(a) }
     if let keep = keep { r.addAlarm(keep) }
+    if let keepLoc = keepLoc { r.addAlarm(keepLoc) }
     for a in new { r.addAlarm(a) }
 }
 
@@ -433,20 +625,37 @@ case "reminder_create":
     ensureAccess()
     guard let title = args["title"] as? String, !title.isEmpty else { fail("title is required") }
     let comps = (args["due"] as? String).map(dueComponents)  // validate the date BEFORE creating anything, as the JS script does
+    let newURL = (args["url"] as? String).map(parseURL)      // and the URL, location and tags too: nothing is saved when one is bad
+    let newLoc = makeLocationAlarm(lat: args["location_latitude"] as? String, lon: args["location_longitude"] as? String,
+                                   title: args["location_title"] as? String, radius: args["location_radius_meters"] as? Int,
+                                   proximity: args["location_proximity"] as? String)
+    var notes = args["notes"] as? String
+    if let tagsArg = args["tags"] as? String { notes = applyTags(notes, tagsArg) }
     let list = findList(id: args["list_id"] as? String, name: args["list"] as? String)
     let r = EKReminder(eventStore: store)
     r.title = title
     r.calendar = list
-    if let notes = args["notes"] as? String { r.notes = notes }
+    if let notes = notes { r.notes = notes }
     if let priority = args["priority"] as? Int { r.priority = priority }
     if let comps = comps { r.dueDateComponents = comps }
+    if let newURL = newURL { r.url = newURL }
     let rule = (args["repeat"] as? String).map(recurrenceRule)          // parsed before saving anything
     if rule != nil && comps == nil { fail("a repeating reminder needs a due date") }
     let newAlarms = alarms(before: args["alerts_before"] as? String, at: args["alerts_at"] as? String)
     if let rule = rule { r.addRecurrenceRule(rule) }
     if let newAlarms = newAlarms { for a in newAlarms { r.addAlarm(a) } }
+    if let newLoc = newLoc { r.addAlarm(newLoc) }
     saveOrFail(r)
-    printJSON(reminderJSON(r))
+    var saved = r
+    if let urlString = args["url"] as? String {
+        // The app-visible URL lives in a REMURLAttachment (private ReminderKit); EKCalendarItem.url above is not
+        // shown by the Mac app. Must happen AFTER the save so the REMReminder exists; re-fetch so the change item is
+        // built on the saved instance. Best-effort: the EKCalendarItem.url is already set if the bridge cannot run.
+        let fresh = findReminder(id: bareId(r.calendarItemIdentifier))
+        _ = writeURLAttachment(fresh, urlString)
+        saved = findReminder(id: bareId(r.calendarItemIdentifier))
+    }
+    printJSON(reminderJSON(saved))
 
 case "reminder_update":
     ensureAccess()
@@ -457,8 +666,17 @@ case "reminder_update":
     let rule = (args["repeat"] as? String).map(recurrenceRule)
     let clearRepeat = (args["clear_repeat"] as? Bool) == true
     let newAlarms = alarms(before: args["alerts_before"] as? String, at: args["alerts_at"] as? String)
+    let urlArg = args["url"] as? String                                       // a new address, or "" to clear it
+    let touchesURL = urlArg != nil
+    let newURL: URL? = urlArg.flatMap { $0.isEmpty ? nil : parseURL($0) }
+    let clearLocation = (args["clear_location"] as? Bool) == true
+    let newLoc = makeLocationAlarm(lat: args["location_latitude"] as? String, lon: args["location_longitude"] as? String,
+                                   title: args["location_title"] as? String, radius: args["location_radius_meters"] as? Int,
+                                   proximity: args["location_proximity"] as? String)
+    let touchesLocation = newLoc != nil || clearLocation
+    let tagsArg = args["tags"] as? String
     guard args["title"] as? String != nil || args["notes"] as? String != nil || args["priority"] as? Int != nil || touchesDue
-          || rule != nil || clearRepeat || newAlarms != nil else {
+          || rule != nil || clearRepeat || newAlarms != nil || touchesURL || touchesLocation || tagsArg != nil else {
         fail("nothing to update")
     }
     let r = findReminder(id: id)
@@ -467,11 +685,27 @@ case "reminder_update":
     if let notes = args["notes"] as? String { r.notes = notes }
     if let priority = args["priority"] as? Int { r.priority = priority }
     if touchesDue { r.dueDateComponents = comps }
+    if touchesURL { r.url = newURL }
+    if let tagsArg = tagsArg { r.notes = applyTags(r.notes, tagsArg) }
     if clearRepeat || rule != nil { for old in r.recurrenceRules ?? [] { r.removeRecurrenceRule(old) } }
     if let rule = rule { r.addRecurrenceRule(rule) }
-    if let newAlarms = newAlarms { applyAlarms(r, newAlarms) }
+    if let newAlarms = newAlarms { applyAlarms(r, newAlarms, keepLocation: newLoc == nil && !clearLocation) }
+    if let newLoc = newLoc {
+        if let old = existingLocationAlarm(r) { r.removeAlarm(old) }
+        r.addAlarm(newLoc)
+    } else if clearLocation {
+        if let old = existingLocationAlarm(r) { r.removeAlarm(old) }
+    }
     saveOrFail(r)
-    printJSON(reminderJSON(r))
+    var saved = r
+    if touchesURL {
+        // See reminder_create: the attachment write happens after the save, on a freshly re-fetched reminder.
+        // "" clears the attachment; anything else sets it. Best-effort, EKCalendarItem.url is already set.
+        let fresh = findReminder(id: id)
+        _ = writeURLAttachment(fresh, urlArg?.isEmpty == true ? nil : urlArg)
+        saved = findReminder(id: id)
+    }
+    printJSON(reminderJSON(saved))
 
 case "reminder_complete":
     ensureAccess()
@@ -569,6 +803,16 @@ case "reminder_list_delete":
     }
     do { try store.removeCalendar(list, commit: true) } catch { fail("could not delete the list: \(error.localizedDescription)") }
     printJSON(["deleted": true, "name": list.title, "reminders_deleted": count])
+
+case "reminder_url_attachment":
+    // Diagnostic only (not exposed by the server): reads the REMURLAttachment directly, so a test can tell the
+    // app-visible URL apart from EKCalendarItem.url. Run the binary directly on the Mac for this.
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    let r = findReminder(id: id)
+    printJSON(["id": bareId(r.calendarItemIdentifier), "title": r.title ?? "",
+               "url_attachment": jsonOrNull(readURLAttachment(from: r)),
+               "url": jsonOrNull(r.url?.absoluteString), "bridge": reminderKitLoaded])
 
 default:
     fail("unknown operation \(op)")
