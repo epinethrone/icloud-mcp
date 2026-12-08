@@ -5,6 +5,14 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Mac helper 0.9.0: reminders can carry a link, tags and a location.** `reminder_create` and `reminder_update` take
+  `url` (an http(s) link shown on the reminder; `""` clears it on update), `tags` (single words, stored as #hashtags in
+  the notes, which the Reminders app indexes) and a location alarm (`location_latitude` and `location_longitude`,
+  `location_title`, `location_radius_meters`, `location_proximity` arrive/leave; `clear_location` removes it on
+  update). The list view shows the URL and the location alarm in alerts. Subtasks, flags, assigning a reminder to a
+  person and image attachments have no EventKit API behind them, so they are not offered: `EKReminder` has no
+  parent/child, flagged, assignee or attachment property, and `EKCalendarItem.attendees` is read-only.
+
 - **The dashboard works better with a screen reader.** The row arrows are no longer read out, the Overview table has a
   caption and headers, the waiting count is said in words, results and newly arrived requests are announced, focus stays
   in place through live updates, a request chosen on Approvals is scrolled to and focused, and Undo goes away after its
