@@ -298,8 +298,24 @@ def test_creating_a_note_from_markdown_keeps_formatting():
     assert "<table>" in body and "<td><div>milk</div></td>" in body
     assert '<font face="Courier"><tt>line one</tt></font>' in body and "<hr>" in body
     assert "<script>" not in body
-    fails("note_create", {"title": "x", "body": "- [ ] buy milk", "format": "markdown"}, "checklists are not supported")
+    # A checklist line is written as a list item and reported for the helper's notes bridge.
+    created, _ = ok("note_create", {"title": "x", "body": "- [ ] buy milk", "format": "markdown"})
+    assert created["checklist_items"] == [{"text": "buy milk", "done": False}]
     fails("note_create", {"title": "x", "body": "hi", "format": "fancy"}, "format must be 'plain' or 'markdown'")
+
+
+def test_creating_a_note_with_checklist_lines_reports_the_items_for_the_bridge():
+    # The script writes a plain list (checklist state is not in the body) and reports the items;
+    # the helper has its notes bridge make them real checklist items (tested in test_mac_helper.py).
+    created, state = ok("note_create", {"title": "Shop", "body": "intro line\n- [ ] milk\n- [x] eggs\n- just a bullet\n- [ ] **bold** item", "format": "markdown"})
+    assert created["checklist_items"] == [{"text": "milk", "done": False}, {"text": "eggs", "done": True}, {"text": "bold item", "done": False}]
+    stored = [n for f in state["notes"]["folders"] for n in f["notes"] if n["id"] == created["id"]][0]
+    assert "<li>milk</li>" in stored["body"] and "[ ]" not in stored["body"]
+
+
+def test_a_checklist_line_inside_a_code_fence_is_code_not_an_item():
+    created, _ = ok("note_create", {"title": "Code", "body": "```\n- [ ] not an item\n```\n- [ ] real item", "format": "markdown"})
+    assert created["checklist_items"] == [{"text": "real item", "done": False}]
 
 
 def _fnv1a(text):
@@ -375,6 +391,37 @@ def test_reading_markdown_after_a_rewrite_keeps_headings_and_code():
     assert "Some **bold** text." in note["text"]
     assert "```\ncode line\n```" in note["text"]
     assert "- eggs" in note["text"]
+
+
+CHECKLIST_BODY = (
+    '<div><b><font face=".AppleSystemUIFontBold"><span style="font-size: 24px">Trip plan</span></font></b></div>\n'
+    '<ul>\n<li>milk</li>\n<li>eggs</li>\n<li>bread</li>\n</ul>\n'
+)
+
+# What the helper hands the script after asking its notes bridge: the note's checklist items.
+CHECKLIST_ARG = [{"text": "milk", "checklist": True, "done": False, "todo": "t1"},
+                 {"text": "eggs", "checklist": True, "done": True, "todo": "t2"}]
+
+
+def _checklist_fixture():
+    fx = json.loads(json.dumps(FIXTURE))
+    fx["notes"]["accounts"][0]["folders"][0]["notes"][1]["body"] = CHECKLIST_BODY
+    return fx
+
+
+def test_reading_a_checklist_note_as_markdown_shows_the_item_states():
+    note = ok("note_read", {"id": "n2", "format": "markdown", "checklist": CHECKLIST_ARG}, _checklist_fixture())[0]
+    assert note["has_checklist"] is True
+    assert "- [ ] milk" in note["text"] and "- [x] eggs" in note["text"] and "- bread" in note["text"]
+    # The hash covers the checklist state as well as the HTML: todo id and done flag per item.
+    assert note["content_hash"] == _fnv1a(CHECKLIST_BODY + "\u0001" + "t1:0,t2:1")
+
+
+def test_reading_a_checklist_note_without_the_bridge_state_reads_it_as_a_plain_list():
+    note = ok("note_read", {"id": "n2", "format": "markdown"}, _checklist_fixture())[0]
+    assert "has_checklist" not in note
+    assert "- milk" in note["text"] and "- eggs" in note["text"]
+    assert note["content_hash"] == _fnv1a(CHECKLIST_BODY)
 
 
 def test_the_selftest_only_note_delete_removes_exactly_one_note():

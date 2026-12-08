@@ -5,11 +5,24 @@
 // note's stored HTML, without the title line (the title is returned separately); content_hash is over
 // the stored HTML, so a note that changed since it was read is never overwritten. Formatting Markdown
 // cannot show (colours, fonts, alignment) is not returned. Attachments come back as [attachment].
+// Checklists: a checklist is a plain list in the HTML, so its state lives in Notes' private data
+// model, where this script cannot see it. The helper asks its notes bridge for the note's
+// checklist items and hands them to this script as the "checklist" argument (it is added by the
+// helper itself, never by a caller). When it is there, matching list items come back as
+// "- [ ]" / "- [x]" and the content_hash also covers each item's todo id and done state, so
+// ticking an item changes the hash like any other edit. Without it a checklist reads as a plain
+// bulleted list, exactly as before.
 // FNV-1a: note_update refuses to change a note whose hash no longer matches.
 function contentHash(text) {
   var h = 0x811c9dc5;
   for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0; }
   return ("00000000" + h.toString(16)).slice(-8);
+}
+
+function checklistHashPart(paras) {
+  // Each checklist item's todo id and done state, in document order. Shared with the other
+  // note ops: keep identical there.
+  return paras.filter(function (p) { return p.checklist; }).map(function (p) { return (p.todo || "") + ":" + (p.done ? "1" : "0"); }).join(",");
 }
 
 function findNote(app, id) {
@@ -23,7 +36,7 @@ function findNote(app, id) {
   throw new Error("note not found (-1728)");
 }
 
-// ---- Notes HTML -> Markdown. Used only by the markdown read path below. ----
+// ---- Notes HTML -> Markdown. Shared block: keep identical in note_read.js and note_update.js. ----
 function htmlUnescape(s) {
   // Notes' own serializer writes &lt and &gt without the trailing semicolon when a letter
   // follows, so the bare legacy forms are decoded too. &amp is decoded last, so text the
@@ -110,7 +123,7 @@ function isCodeLine(divNode) {
   return null;
 }
 
-function listToMd(listNode, indent, lines) {
+function listToMd(listNode, indent, lines, ck) {
   var num = 0;
   (listNode.children || []).forEach(function (child) {
     if (child.tag === "li") {
@@ -119,14 +132,23 @@ function listToMd(listNode, indent, lines) {
       var parts = [];
       var nested = [];
       (child.children || []).forEach(function (c) {
-        if (c.tag === "ul" || c.tag === "ol") listToMd(c, indent + 1, nested);
+        if (c.tag === "ul" || c.tag === "ol") listToMd(c, indent + 1, nested, ck);
         else parts.push(inlineToMd(c));
       });
+      // A checklist item is a plain list item in the HTML; the bridge's checklist items, in
+      // document order, say which list items are really checklist items and their state.
+      if (ck && listNode.tag === "ul" && ck.next < ck.items.length) {
+        var plain = (child.children || []).filter(function (c) { return c.tag !== "ul" && c.tag !== "ol"; }).map(nodeText).join("").trim();
+        if (plain === ck.items[ck.next].text.trim()) {
+          prefix = ck.items[ck.next].done ? "- [x] " : "- [ ] ";
+          ck.next++;
+        }
+      }
       lines.push("  ".repeat(indent) + prefix + parts.join("").trim());
       nested.forEach(function (l) { lines.push(l); });
     } else if (child.tag === "ul" || child.tag === "ol") {
       // Notes stores a nested list as a sibling <ul> inside the outer <ul>
-      listToMd(child, indent + 1, lines);
+      listToMd(child, indent + 1, lines, ck);
     }
   });
 }
@@ -153,9 +175,10 @@ function divLines(divNode) {
   return text.split("\n").map(function (l) { return l.trim(); });
 }
 
-function htmlToMarkdown(bodyHtml) {
+function htmlToMarkdown(bodyHtml, checklist) {
   var nodes = parseHtml(bodyHtml);
   var lines = [];
+  var ck = checklist && checklist.length ? { items: checklist, next: 0 } : null;
   var first = true;
   for (var ni = 0; ni < nodes.length; ni++) {
     var node = nodes[ni];
@@ -197,7 +220,7 @@ function htmlToMarkdown(bodyHtml) {
       if (level) { lines.push("#".repeat(level) + " " + nodeText(node).trim()); continue; }
       divLines(node).forEach(function (l) { if (l) lines.push(l); });
     } else if (tag === "ul" || tag === "ol") {
-      listToMd(node, 0, lines);
+      listToMd(node, 0, lines, ck);
     } else if (tag === "table") {
       tableToMd(node, lines);
     } else if (tag === "object") {
@@ -231,11 +254,9 @@ function htmlToMarkdown(bodyHtml) {
 }
 // ---- end of Notes HTML -> Markdown block ----
 
-function run(argv) {
-  var a = JSON.parse(argv[0]);
+function readNote(app, a) {
   var format = a.format || "plain";
   if (format !== "plain" && format !== "markdown") throw new Error("format must be 'plain' or 'markdown'. Nothing was read.");
-  var app = Application('Notes');
   var n = findNote(app, a.id);
   var folder = null;
   try { folder = n.container().name(); } catch (e) {}
@@ -243,13 +264,15 @@ function run(argv) {
   var head = { id: n.id(), title: n.name(), folder: folder, created: c ? c.toISOString() : null, modified: m ? m.toISOString() : null, format: format };
   var locked;                                                        // fail closed: unknown counts as locked
   try { locked = n.passwordProtected() === true; } catch (e3) { locked = true; }
-  if (locked) { head.locked = true; head.text = ""; head.truncated = false; return JSON.stringify(head); }
+  if (locked) { head.locked = true; head.text = ""; head.truncated = false; return head; }
   var max = a.max_chars || 30000;
   var text, hash;
   if (format === "markdown") {
     var body = String(n.body() || "");
-    text = htmlToMarkdown(body);
-    hash = contentHash(body);                                        // of the stored HTML, so any change is caught
+    var items = Array.isArray(a.checklist) && a.checklist.length ? a.checklist : null;
+    text = htmlToMarkdown(body, items);
+    hash = items ? contentHash(body + "\u0001" + checklistHashPart(items)) : contentHash(body);
+    if (items) head.has_checklist = true;
   } else {
     text = String(n.plaintext() || "");
     hash = contentHash(text);                                        // of the whole text, before any truncation
@@ -258,5 +281,10 @@ function run(argv) {
   head.content_hash = hash;
   head.truncated = text.length > max;
   head.text = head.truncated ? text.substring(0, max) : text;
-  return JSON.stringify(head);
+  return head;
+}
+
+function run(argv) {
+  var a = JSON.parse(argv[0]);
+  return JSON.stringify(readNote(Application('Notes'), a));
 }

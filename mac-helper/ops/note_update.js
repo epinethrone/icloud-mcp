@@ -6,9 +6,17 @@
 // ~/Library/Application Support/icloud-mac-helper/note-backups/.
 // Text is escaped, never trusted as markup. "append" keeps the existing formatting; "replace" keeps the title as the heading
 // and turns the rest into the new text. With format=markdown the text is Markdown (headings, lists, tables, bold/italic,
-// links, code); checklists are refused. In markdown mode the content_hash is over the stored HTML (note_read's markdown
-// hash), and a note with a table may be rewritten because the table round-trips through Markdown; in plain mode the hash is
-// over the plain text and tables are still refused, since plain text cannot carry one.
+// links, code) and checklist lines ("- [ ]" / "- [x]") are real checklist items. Checklist state lives in Notes' private
+// data model, not in the body, so the helper's notes bridge handles it around this script: the helper hands this script
+// the note's current checklist items as the "checklist_current" argument (added by the helper itself, never by a
+// caller), and this script hands bridge work back in its result — bridge_set (tick or untick these items) or
+// bridge_apply (put these items back after a rewrite) — for the helper to carry out. The markdown content_hash covers
+// the checklist state; a replace that only ticks or unticks items rewrites nothing, so formatting Markdown cannot
+// show survives; and if the bridge cannot put a rewrite's items back, the helper restores the old body from the
+// backup taken here and reports the change as not made. In plain mode a checklist note is refused, like a table:
+// plain text cannot carry a checklist. In markdown mode the content_hash is over the stored HTML plus the checklist
+// state (note_read's markdown hash); in plain mode the hash is over the plain text and tables are still refused,
+// since plain text cannot carry one.
 var RECENTLY_DELETED = ["recently deleted", "onlangs verwijderd", "zuletzt gelöscht", "récemment supprimées", "eliminadas recientemente"];
 function norm(s) { return String(s || "").replace(/\s+/g, " ").trim().toLowerCase(); }
 function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
@@ -20,10 +28,16 @@ function contentHash(text) {
   return ("00000000" + h.toString(16)).slice(-8);
 }
 
+function checklistHashPart(paras) {
+  // Each checklist item's todo id and done state, in document order. Shared with the other
+  // note ops: keep identical there.
+  return paras.filter(function (p) { return p.checklist; }).map(function (p) { return (p.todo || "") + ":" + (p.done ? "1" : "0"); }).join(",");
+}
+
 function textHtml(text) { return "<div>" + String(text).split("\n").map(function (l) { return l ? esc(l) : "<br>"; }).join("</div><div>") + "</div>"; }
 
-// ---- Markdown -> Notes HTML. Shared block: keep identical in note_create.js and note_update.js. ----
-var CHECKLIST_RE = /^(\s*)[-*]\s+\[[ xX]\](\s|$)/;
+// ---- Markdown support. Shared block: keep identical in note_create.js and note_update.js. ----
+var CHECKLIST_RE = /^(\s*)[-*]\s+\[([ xX])\](?:\s+(.*))?$/;
 
 function mdInline(s) {
   // Escape first: raw HTML in the input is never passed through. The inline
@@ -46,6 +60,36 @@ function mdInlineInner(s) {
   return s;
 }
 
+function mdPlainText(s) {
+  // The text of a Markdown fragment the way Notes stores it: formatting removed, the words kept.
+  // Mirrors mdInline (code spans first, then links, then the rest), but returns plain text.
+  var code = [];
+  s = String(s).replace(/`([^`\n]+)`/g, function (m, c) { code.push(c); return "\u0000" + (code.length - 1) + "\u0000"; });
+  s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, function (m, text, url) {
+    if (!/^(https?:\/\/|mailto:)[^\s"'<>]+$/.test(url)) return m;
+    return text;
+  });
+  s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
+  s = s.replace(/~~([^~]+)~~/g, "$1");
+  s = s.replace(/(^|[^\w*])\*([^*]+)\*/g, "$1$2");
+  s = s.replace(/\u0000(\d+)\u0000/g, function (m, i) { return code[+i]; });
+  return s;
+}
+
+function markdownChecklistItems(text) {
+  // The checklist lines of a Markdown text, in order: [{text, done}], the text as plain text.
+  // Lines inside a code fence are code, not checklist items (the converter treats them the same).
+  var items = [];
+  var inFence = false;
+  String(text).split("\n").forEach(function (line) {
+    if (inFence) { if (/^```\s*$/.test(line)) inFence = false; return; }
+    if (/^```(\w*)\s*$/.test(line)) { inFence = true; return; }
+    var m = line.match(CHECKLIST_RE);
+    if (m) items.push({ text: mdPlainText((m[3] || "").trim()), done: m[2].toLowerCase() === "x" });
+  });
+  return items;
+}
+
 function isTableSep(line) {
   var cells = line.trim().replace(/^\||\|$/g, "").split("|");
   return cells.length > 0 && cells.every(function (c) { return /^:?-{1,}:?$/.test(c.trim()); });
@@ -57,11 +101,6 @@ function splitRow(line) {
 function markdownToHtml(text) {
   var lines = String(text).split("\n");
   var i, line;
-  for (i = 0; i < lines.length; i++) {
-    if (CHECKLIST_RE.test(lines[i])) {
-      throw new Error("checklists are not supported: Notes stores them in its private data model, not in the note body, so no markup can create one. Nothing was changed.");
-    }
-  }
   var out = [];
   var n = lines.length;
   var needSep = false; // a list or table block just ended: separate it from the next list/table block
@@ -125,6 +164,15 @@ function markdownToHtml(text) {
       continue;
     }
     if (/^(\*\*\*|---|___)\s*$/.test(line)) { closeLists(); if (pendingTable) { emitTable(pendingTable); pendingTable = null; } sepIfNeeded(false); out.push("<hr>"); continue; }
+    var ck = line.match(CHECKLIST_RE);
+    if (ck) {
+      // A checklist line becomes a plain list item in the body; the notes bridge turns the
+      // paragraph into a real checklist item afterwards (see below).
+      if (pendingTable) { emitTable(pendingTable); pendingTable = null; }
+      sepIfNeeded(true);
+      listItem(false, Math.floor(ck[1].replace(/\t/g, "  ").length / 2), mdInline((ck[3] || "").trim()));
+      continue;
+    }
     var ul = line.match(/^(\s*)[-*]\s+(.*)$/);
     var ol = line.match(/^(\s*)\d+[.)]\s+(.*)$/);
     if (ul || ol) {
@@ -160,7 +208,225 @@ function markdownToHtml(text) {
   closeLists();
   return out.join("");
 }
-// ---- end of shared Markdown -> Notes HTML block ----
+// ---- end of shared Markdown block ----
+
+// ---- Notes HTML -> Markdown. Shared block: keep identical in note_read.js and note_update.js. ----
+function htmlUnescape(s) {
+  // Notes' own serializer writes &lt and &gt without the trailing semicolon when a letter
+  // follows, so the bare legacy forms are decoded too. &amp is decoded last, so text the
+  // user typed as an entity (stored as &amp;lt;) still comes back as that entity.
+  return String(s).replace(/&lt;?/g, "<").replace(/&gt;?/g, ">").replace(/&nbsp;?/g, " ").replace(/&#39;?/g, "'").replace(/&quot;?/g, "\"").replace(/&amp;?/g, "&");
+}
+
+function parseHtml(html) {
+  var root = { tag: "", children: [] };
+  var stack = [root];
+  var re = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)/g;
+  var m;
+  while ((m = re.exec(html)) !== null) {
+    if (m[5] !== undefined) { stack[stack.length - 1].children.push({ text: htmlUnescape(m[5]) }); continue; }
+    if (m[0].indexOf("<!--") === 0) continue;
+    var closing = m[1] === "/", tag = m[2].toLowerCase(), attrs = m[3] || "", selfClose = m[4] === "/";
+    if (closing) {
+      for (var i = stack.length - 1; i > 0; i--) {
+        if (stack[i].tag === tag) { stack.length = i; break; }
+      }
+      continue;
+    }
+    var attrMap = {};
+    attrs.replace(/([a-zA-Z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g, function (_, k, v1, v2, v3) { attrMap[k.toLowerCase()] = v1 !== undefined ? v1 : (v2 !== undefined ? v2 : v3); return ""; });
+    var node = { tag: tag, attrs: attrMap, children: [] };
+    stack[stack.length - 1].children.push(node);
+    if (!selfClose && ["br", "hr", "img", "input", "meta", "link"].indexOf(tag) === -1) stack.push(node);
+  }
+  return root.children;
+}
+
+function nodeText(node) {
+  if (node.text !== undefined) return node.text;
+  return (node.children || []).map(nodeText).join("");
+}
+
+function inlineToMd(node) {
+  if (node.text !== undefined) return node.text;
+  var tag = node.tag;
+  var inner = (node.children || []).map(inlineToMd).join("");
+  if (tag === "br") return "\n";
+  if (tag === "b" || tag === "strong") return "**" + inner + "**";
+  if (tag === "i" || tag === "em") return "*" + inner + "*";
+  if (tag === "strike" || tag === "s" || tag === "del") return "~~" + inner + "~~";
+  if (tag === "u") return inner;
+  if (tag === "a") { var href = node.attrs.href || ""; return href ? "[" + inner + "](" + href + ")" : inner; }
+  if (tag === "code" || tag === "tt") return "`" + inner + "`";
+  if (tag === "font" && node.attrs.face === "Courier") return "`" + inner + "`";
+  if (tag === "pre") return inner;
+  return inner;
+}
+
+function headingLevel(divNode) {
+  // Notes stores a heading as a div whose only content is <b> around the heading text,
+  // usually through <font face=".AppleSystemUIFontBold"> and a <span> with the font size
+  // (24px -> 1, 18px -> 2, no size -> 3). After a scripted body rewrite Notes drops the
+  // font element and adds a trailing <br>, so both shapes are accepted.
+  var kids = (divNode.children || []).filter(function (c) { return c.tag !== "br"; });
+  if (kids.length !== 1 || kids[0].tag !== "b") return 0;
+  var b = kids[0].children || [];
+  if (b.length === 1 && b[0].tag === "font") {
+    if (b[0].attrs.face !== ".AppleSystemUIFontBold") return 0;
+    b = b[0].children || [];
+  }
+  if (b.length === 1 && b[0].tag === "span") {
+    var size = /font-size:\s*(\d+)px/.exec(b[0].attrs.style || "");
+    if (size) return +size[1] >= 24 ? 1 : (+size[1] >= 18 ? 2 : 3);
+    return 3;
+  }
+  if (b.length >= 1 && b.every(function (c) { return c.text !== undefined; })) return 3;
+  return 0;
+}
+
+function isCodeLine(divNode) {
+  // Notes stores a code line as <div><font face="Courier"><tt>text</tt></font></div>;
+  // after a scripted rewrite the font element may be dropped, leaving the <tt>.
+  var kids = (divNode.children || []).filter(function (c) { return c.tag !== "br"; });
+  if (kids.length !== 1) return null;
+  if (kids[0].tag === "tt") return nodeText(kids[0]);
+  if (kids[0].tag !== "font" || kids[0].attrs.face !== "Courier") return null;
+  var f = kids[0].children || [];
+  if (f.length === 1 && f[0].tag === "tt") return nodeText(f[0]);
+  if (f.length >= 1 && f.every(function (c) { return c.text !== undefined; })) return nodeText(kids[0]);
+  return null;
+}
+
+function listToMd(listNode, indent, lines, ck) {
+  var num = 0;
+  (listNode.children || []).forEach(function (child) {
+    if (child.tag === "li") {
+      num++;
+      var prefix = (listNode.tag === "ol" ? num + ". " : "- ");
+      var parts = [];
+      var nested = [];
+      (child.children || []).forEach(function (c) {
+        if (c.tag === "ul" || c.tag === "ol") listToMd(c, indent + 1, nested, ck);
+        else parts.push(inlineToMd(c));
+      });
+      // A checklist item is a plain list item in the HTML; the bridge's checklist items, in
+      // document order, say which list items are really checklist items and their state.
+      if (ck && listNode.tag === "ul" && ck.next < ck.items.length) {
+        var plain = (child.children || []).filter(function (c) { return c.tag !== "ul" && c.tag !== "ol"; }).map(nodeText).join("").trim();
+        if (plain === ck.items[ck.next].text.trim()) {
+          prefix = ck.items[ck.next].done ? "- [x] " : "- [ ] ";
+          ck.next++;
+        }
+      }
+      lines.push("  ".repeat(indent) + prefix + parts.join("").trim());
+      nested.forEach(function (l) { lines.push(l); });
+    } else if (child.tag === "ul" || child.tag === "ol") {
+      // Notes stores a nested list as a sibling <ul> inside the outer <ul>
+      listToMd(child, indent + 1, lines, ck);
+    }
+  });
+}
+
+function tableToMd(tableNode, lines) {
+  var rows = [];
+  (function walk(node) {
+    if (node.tag === "tr") {
+      var cells = (node.children || []).filter(function (c) { return c.tag === "td" || c.tag === "th"; })
+        .map(function (c) { return (c.children || []).map(inlineToMd).join("").replace(/\n/g, " ").trim(); });
+      rows.push(cells);
+    } else (node.children || []).forEach(walk);
+  })(tableNode);
+  if (!rows.length) return;
+  var width = Math.max.apply(null, rows.map(function (r) { return r.length; }));
+  rows.forEach(function (r) { while (r.length < width) r.push(""); });
+  lines.push("| " + rows[0].join(" | ") + " |");
+  lines.push("|" + rows[0].map(function () { return " --- "; }).join("|") + "|");
+  rows.slice(1).forEach(function (r) { lines.push("| " + r.join(" | ") + " |"); });
+}
+
+function divLines(divNode) {
+  var text = (divNode.children || []).map(inlineToMd).join("");
+  return text.split("\n").map(function (l) { return l.trim(); });
+}
+
+function htmlToMarkdown(bodyHtml, checklist) {
+  var nodes = parseHtml(bodyHtml);
+  var lines = [];
+  var ck = checklist && checklist.length ? { items: checklist, next: 0 } : null;
+  var first = true;
+  for (var ni = 0; ni < nodes.length; ni++) {
+    var node = nodes[ni];
+    if (first) { first = false; continue; } // the first block is the title; it is returned separately
+    if (node.text !== undefined) { if (node.text.trim()) lines.push(node.text.trim()); continue; }
+    var tag = node.tag;
+    if (tag === "div") {
+      // Notes wraps a table in <div><object><table>...</table></object><br></div>
+      // and a rule in <div><hr/></div>.
+      var onlyObject = null, onlyHr = false, hasOther = false;
+      (node.children || []).forEach(function (c) {
+        if (c.tag === "object") onlyObject = c;
+        else if (c.tag === "hr") onlyHr = true;
+        else if (c.tag === "br") { /* separator */ }
+        else if (c.text !== undefined && !c.text.trim()) { /* whitespace */ }
+        else hasOther = true;
+      });
+      if (onlyObject && !hasOther) {
+        var inner = (onlyObject.children || [])[0];
+        if (inner && inner.tag === "table") tableToMd(inner, lines);
+        else lines.push("[attachment]");
+        continue;
+      }
+      if (onlyHr && !onlyObject && !hasOther) { lines.push("---"); continue; }
+      var code = isCodeLine(node);
+      if (code !== null) {
+        lines.push("```");
+        lines.push(code);
+        while (ni + 1 < nodes.length && nodes[ni + 1].tag === "div") {
+          var next = isCodeLine(nodes[ni + 1]);
+          if (next === null) break;
+          lines.push(next);
+          ni++;
+        }
+        lines.push("```");
+        continue;
+      }
+      var level = headingLevel(node);
+      if (level) { lines.push("#".repeat(level) + " " + nodeText(node).trim()); continue; }
+      divLines(node).forEach(function (l) { if (l) lines.push(l); });
+    } else if (tag === "ul" || tag === "ol") {
+      listToMd(node, 0, lines, ck);
+    } else if (tag === "table") {
+      tableToMd(node, lines);
+    } else if (tag === "object") {
+      var innerObj = (node.children || [])[0];
+      if (innerObj && innerObj.tag === "table") tableToMd(innerObj, lines);
+      else lines.push("[attachment]");
+    } else if (tag === "hr") {
+      lines.push("---");
+    } else if (tag === "pre") {
+      lines.push("```");
+      (node.children || []).forEach(function (c) {
+        if (c.tag === "div") divLines(c).forEach(function (l) { lines.push(l); });
+        else { var t = nodeText(c).trim(); if (t) lines.push(t); }
+      });
+      lines.push("```");
+    } else if (tag === "h1" || tag === "h2" || tag === "h3") {
+      lines.push("#".repeat(tag === "h1" ? 1 : tag === "h2" ? 2 : 3) + " " + nodeText(node).trim());
+    } else {
+      var t = nodeText(node).trim();
+      if (t) lines.push(t);
+    }
+  }
+  var out = [], blank = false;
+  lines.forEach(function (l) {
+    if (!l) { if (!blank) out.push(""); blank = true; }
+    else { out.push(l); blank = false; }
+  });
+  while (out.length && !out[0]) out.shift();
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out.join("\n");
+}
+// ---- end of Notes HTML -> Markdown block ----
 
 function findNote(app, id) {
   var n = app.notes.byId(id);
@@ -177,6 +443,27 @@ function backup(id, html, env) {
   var dir = env.home + "/Library/Application Support/icloud-mac-helper/note-backups";
   var name = dir + "/" + String(id).replace(/[^A-Za-z0-9]+/g, "_").slice(-60) + "-" + env.stamp + ".html";
   return env.write(dir, name, html) ? name : null;
+}
+
+function checklistToggles(oldHtml, currentItems, newText, newItems) {
+  // When the new text is the note's current Markdown with only checklist marks changed, the
+  // whole change is a set of toggles: [{todo, done}] for the items whose state differs (empty
+  // when nothing differs). Returns null when anything else differs, so the caller rewrites.
+  if (currentItems.length !== newItems.length) return null;
+  for (var i = 0; i < currentItems.length; i++) {
+    if (String(currentItems[i].text).trim() !== newItems[i].text.trim()) return null;
+    if (newItems[i].done !== !!currentItems[i].done && !currentItems[i].todo) return null;
+  }
+  var strip = function (t) {
+    return String(t).split("\n").map(function (l) { return l.replace(/\s+$/, ""); }).join("\n")
+      .replace(/^\n+/, "").replace(/\n+$/, "").replace(/^(\s*)- \[[ xX]\]/gm, "$1- ");
+  };
+  if (strip(htmlToMarkdown(oldHtml, currentItems)) !== strip(newText)) return null;
+  var toggles = [];
+  currentItems.forEach(function (p, j) {
+    if (!!p.done !== !!newItems[j].done) toggles.push({ todo: p.todo, done: newItems[j].done });
+  });
+  return toggles;
 }
 
 function update(app, a, env) {
@@ -202,11 +489,40 @@ function update(app, a, env) {
     if (attachments > tables) throw new Error("the note has " + attachments + " attachment(s); rewriting it could lose them, so it is not changed. Nothing was changed.");
   }
   var old = String(n.body() || "");
-  var current = format === "markdown" ? contentHash(old) : contentHash(String(n.plaintext() || ""));
+  // Checklist state is not in the body. The helper asks its notes bridge for the note's
+  // checklist items and adds them here as checklist_current; when the argument is absent the
+  // helper has no bridge (an install from before checklists) and this change works exactly as
+  // it did then — except that new checklist lines are refused, since nothing could apply them.
+  var ck = Array.isArray(a.checklist_current) ? a.checklist_current : null;
+  var hasChecklist = !!(ck && ck.length);
+  var current = format === "markdown"
+    ? (hasChecklist ? contentHash(old + "\u0001" + checklistHashPart(ck)) : contentHash(old))
+    : contentHash(String(n.plaintext() || ""));
   if (current !== a.expected_hash) throw new Error("the note changed since it was read (content_hash " + a.expected_hash + " is now " + current + "). Read it again first. Nothing was changed.");
+  if (format === "plain" && hasChecklist) throw new Error("the note contains a checklist, which plain text cannot carry, so it is not changed. Read it as markdown to edit it. Nothing was changed.");
   if (format === "plain" && /<table[\s>]/i.test(old)) throw new Error("the note contains a table, which plain text cannot carry, so it is not changed. Read it as markdown to edit it. Nothing was changed.");
+  var newItems = format === "markdown" ? markdownChecklistItems(a.text) : [];
+  if (newItems.length && ck === null) throw new Error("checklists need the Mac helper's notes bridge, which was not found. Update the Mac helper. Nothing was changed.");
   var saved = backup(n.id(), old, env);
   if (!saved) throw new Error("could not save a backup of the note first. Nothing was changed.");
+
+  if (format === "markdown" && hasChecklist && a.mode === "replace") {
+    var toggles = checklistToggles(old, ck, a.text, newItems);
+    if (toggles !== null) {
+      // Nothing is rewritten: the helper flips these items through the bridge, and the hash
+      // below already reflects their new state.
+      var after = ck.map(function (p) {
+        var t = toggles.filter(function (x) { return x.todo === p.todo; })[0];
+        return t ? { text: p.text, checklist: true, done: t.done, todo: p.todo } : p;
+      });
+      var toggleText = String(n.plaintext() || "");
+      var toggleResult = { id: n.id(), title: n.name(), folder: folder, mode: a.mode,
+               content_hash: contentHash(old + "\u0001" + checklistHashPart(after)), backup: saved, chars: toggleText.length };
+      if (toggles.length) toggleResult.bridge_set = toggles;
+      return toggleResult;
+    }
+  }
+
   var html;
   if (format === "markdown") {
     html = a.mode === "append" ? old + "<div><br></div>" + markdownToHtml(a.text)
@@ -216,9 +532,19 @@ function update(app, a, env) {
   }
   n.body = html;
   var afterText = String(n.plaintext() || "");
-  var afterHash = format === "markdown" ? contentHash(String(n.body() || "")) : contentHash(afterText);
-  return { id: n.id(), title: n.name(), folder: folder, mode: a.mode, content_hash: afterHash, backup: saved,
-           chars: afterText.length };
+  var result = { id: n.id(), title: n.name(), folder: folder, mode: a.mode, backup: saved, chars: afterText.length };
+  if (ck !== null && (hasChecklist || newItems.length)) {
+    // The rewrite dropped every checklist style (they are not in the HTML). The helper puts
+    // the items back through the bridge — on an append the note's existing items keep their
+    // state and the new text's items are added — and refreshes content_hash from a read once
+    // it has, since the new items' todo ids are the bridge's to assign. If the items cannot
+    // be put back, the helper restores the backup and reports the change as not made.
+    result.bridge_apply = (a.mode === "append" ? ck.map(function (p) { return { text: p.text, done: !!p.done }; }) : []).concat(newItems);
+    result.checklist_old = ck.map(function (p) { return { text: p.text, done: !!p.done }; });
+  } else {
+    result.content_hash = format === "markdown" ? contentHash(String(n.body() || "")) : contentHash(afterText);
+  }
+  return result;
 }
 
 function run(argv) {

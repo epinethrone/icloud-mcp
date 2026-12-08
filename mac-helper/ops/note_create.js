@@ -1,11 +1,14 @@
 // Create a note. Arguments: title, body, folder (name; "Notes" if omitted), format ("plain" or "markdown").
 // Notes stores HTML, so text is escaped, never trusted as markup. With format=markdown the body is
-// Markdown (headings, lists, tables, bold/italic/strikethrough, code, links); checklists are refused,
-// because Notes stores them in its private data model, not in the note body, so no markup can create one.
+// Markdown (headings, lists, tables, bold/italic/strikethrough, code, links). Checklist lines
+// ("- [ ]" / "- [x]") become real checklist items: their state lives in Notes' private data model,
+// not in the body, so this script only writes them as a plain list and reports them in its result
+// (checklist_items); the helper then has its notes bridge turn those paragraphs into checklist
+// items, and removes the note again if that cannot be done. This script never fakes a checklist.
 function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 
-// ---- Markdown -> Notes HTML. Shared block: keep identical in note_create.js and note_update.js. ----
-var CHECKLIST_RE = /^(\s*)[-*]\s+\[[ xX]\](\s|$)/;
+// ---- Markdown support. Shared block: keep identical in note_create.js and note_update.js. ----
+var CHECKLIST_RE = /^(\s*)[-*]\s+\[([ xX])\](?:\s+(.*))?$/;
 
 function mdInline(s) {
   // Escape first: raw HTML in the input is never passed through. The inline
@@ -28,6 +31,36 @@ function mdInlineInner(s) {
   return s;
 }
 
+function mdPlainText(s) {
+  // The text of a Markdown fragment the way Notes stores it: formatting removed, the words kept.
+  // Mirrors mdInline (code spans first, then links, then the rest), but returns plain text.
+  var code = [];
+  s = String(s).replace(/`([^`\n]+)`/g, function (m, c) { code.push(c); return "\u0000" + (code.length - 1) + "\u0000"; });
+  s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, function (m, text, url) {
+    if (!/^(https?:\/\/|mailto:)[^\s"'<>]+$/.test(url)) return m;
+    return text;
+  });
+  s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
+  s = s.replace(/~~([^~]+)~~/g, "$1");
+  s = s.replace(/(^|[^\w*])\*([^*]+)\*/g, "$1$2");
+  s = s.replace(/\u0000(\d+)\u0000/g, function (m, i) { return code[+i]; });
+  return s;
+}
+
+function markdownChecklistItems(text) {
+  // The checklist lines of a Markdown text, in order: [{text, done}], the text as plain text.
+  // Lines inside a code fence are code, not checklist items (the converter treats them the same).
+  var items = [];
+  var inFence = false;
+  String(text).split("\n").forEach(function (line) {
+    if (inFence) { if (/^```\s*$/.test(line)) inFence = false; return; }
+    if (/^```(\w*)\s*$/.test(line)) { inFence = true; return; }
+    var m = line.match(CHECKLIST_RE);
+    if (m) items.push({ text: mdPlainText((m[3] || "").trim()), done: m[2].toLowerCase() === "x" });
+  });
+  return items;
+}
+
 function isTableSep(line) {
   var cells = line.trim().replace(/^\||\|$/g, "").split("|");
   return cells.length > 0 && cells.every(function (c) { return /^:?-{1,}:?$/.test(c.trim()); });
@@ -39,11 +72,6 @@ function splitRow(line) {
 function markdownToHtml(text) {
   var lines = String(text).split("\n");
   var i, line;
-  for (i = 0; i < lines.length; i++) {
-    if (CHECKLIST_RE.test(lines[i])) {
-      throw new Error("checklists are not supported: Notes stores them in its private data model, not in the note body, so no markup can create one. Nothing was changed.");
-    }
-  }
   var out = [];
   var n = lines.length;
   var needSep = false; // a list or table block just ended: separate it from the next list/table block
@@ -107,6 +135,15 @@ function markdownToHtml(text) {
       continue;
     }
     if (/^(\*\*\*|---|___)\s*$/.test(line)) { closeLists(); if (pendingTable) { emitTable(pendingTable); pendingTable = null; } sepIfNeeded(false); out.push("<hr>"); continue; }
+    var ck = line.match(CHECKLIST_RE);
+    if (ck) {
+      // A checklist line becomes a plain list item in the body; the notes bridge turns the
+      // paragraph into a real checklist item afterwards (see below).
+      if (pendingTable) { emitTable(pendingTable); pendingTable = null; }
+      sepIfNeeded(true);
+      listItem(false, Math.floor(ck[1].replace(/\t/g, "  ").length / 2), mdInline((ck[3] || "").trim()));
+      continue;
+    }
     var ul = line.match(/^(\s*)[-*]\s+(.*)$/);
     var ol = line.match(/^(\s*)\d+[.)]\s+(.*)$/);
     if (ul || ol) {
@@ -142,7 +179,7 @@ function markdownToHtml(text) {
   closeLists();
   return out.join("");
 }
-// ---- end of shared Markdown -> Notes HTML block ----
+// ---- end of shared Markdown block ----
 
 function run(argv) {
   var a = JSON.parse(argv[0]);
@@ -156,5 +193,10 @@ function run(argv) {
     : "<div>" + String(a.body).split("\n").map(esc).join("<br>") + "</div>";
   var n = app.Note({ body: html });
   folder.notes.push(n);
-  return JSON.stringify({ id: n.id(), title: n.name(), folder: folderName });
+  var result = { id: n.id(), title: n.name(), folder: folderName };
+  if (format === "markdown") {
+    var items = markdownChecklistItems(a.body || "");
+    if (items.length) result.checklist_items = items;                 // the helper applies these through the notes bridge
+  }
+  return JSON.stringify(result);
 }

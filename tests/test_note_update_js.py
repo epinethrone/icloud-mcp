@@ -25,7 +25,13 @@ function runCase(c) {
   var app = { notes: { byId: function () { return f.note; } }, folders: function () { return []; } };
   var saved = [];
   var env = { home: "/tmp/h", stamp: "20260924T060000", write: function (dir, path, text) { saved.push([path, text]); return c.backupFails ? false : true; } };
-  var args = c.args; if (args.expected_hash === "CURRENT") args.expected_hash = contentHash(f.state._plain);
+  var args = c.args;
+  if (args.expected_hash === "CURRENT") args.expected_hash = contentHash(f.state._plain);
+  if (args.expected_hash === "CURRENT_MD") args.expected_hash = contentHash(f.state._body);
+  if (args.expected_hash === "CURRENT_MD_CK") {
+    var part = (args.checklist_current || []).map(function (p) { return (p.todo || "") + ":" + (p.done ? "1" : "0"); }).join(",");
+    args.expected_hash = contentHash(f.state._body + "\u0001" + part);
+  }
   try { var r = update(app, args, env); return { ok: true, result: r, body: f.state._body, saved: saved }; }
   catch (e) { return { ok: false, error: String(e.message || e), body: f.state._body, saved: saved }; }
 }
@@ -76,6 +82,71 @@ def test_note_read_and_note_update_compute_the_same_hash():
         return subprocess.run(["osascript", "-l", "JavaScript", "-e", src, "[]"], capture_output=True, text=True, timeout=30).stdout.strip()
     a, b = hash_in("note_read.js"), hash_in("note_update.js")
     assert a == b and len(a) == 8
+
+
+def _fnv1a(text):
+    h = 0x811C9DC5
+    for ch in text:
+        h ^= ord(ch)
+        h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) & 0xFFFFFFFF
+    return "%08x" % h
+
+
+CK_NOTE = {"body": "<h1>Shopping</h1><ul><li>milk</li><li>eggs</li></ul>", "plain": "Shopping\nmilk\neggs"}
+# What the helper hands the script after asking its notes bridge: the note's checklist items.
+CK_CURRENT = [{"text": "milk", "checklist": True, "done": False, "todo": "t1"},
+              {"text": "eggs", "checklist": True, "done": True, "todo": "t2"}]
+
+
+def _ck_case(text, mode="replace", fmt="markdown", current=CK_CURRENT, note=None, expected="CURRENT_MD_CK"):
+    args = {"id": "i", "title": "Shopping", "expected_hash": expected, "text": text, "mode": mode, "format": fmt}
+    if current is not None:
+        args["checklist_current"] = current
+    return {"note": note if note is not None else CK_NOTE, "args": args}
+
+
+def test_ticking_one_item_rewrites_nothing_and_hands_the_toggle_to_the_helper():
+    (r,) = run_cases([_ck_case("- [x] milk\n- [x] eggs")])
+    assert r["ok"], r
+    assert r["body"] == CK_NOTE["body"]                                       # nothing was rewritten
+    assert r["result"]["bridge_set"] == [{"todo": "t1", "done": True}]
+    # The hash a read would now give: the unchanged HTML plus the new checklist state.
+    assert r["result"]["content_hash"] == _fnv1a(CK_NOTE["body"] + "\u0001" + "t1:1,t2:1")
+
+
+def test_a_text_change_rewrites_and_hands_the_items_to_the_helper():
+    (r,) = run_cases([_ck_case("- [ ] milk\n- [ ] bread")])
+    assert r["ok"], r
+    assert "<li>bread</li>" in r["body"] and "eggs" not in r["body"]
+    assert r["result"]["bridge_apply"] == [{"text": "milk", "done": False}, {"text": "bread", "done": False}]
+    assert r["result"]["checklist_old"] == [{"text": "milk", "done": False}, {"text": "eggs", "done": True}]
+    assert "content_hash" not in r["result"]                                  # the helper refreshes it after the apply
+
+
+def test_appending_to_a_checklist_note_keeps_the_old_items_and_adds_the_new():
+    (r,) = run_cases([_ck_case("- [ ] butter", mode="append")])
+    assert r["ok"], r
+    assert r["result"]["bridge_apply"] == [{"text": "milk", "done": False}, {"text": "eggs", "done": True}, {"text": "butter", "done": False}]
+
+
+def test_plain_text_never_touches_a_checklist_note():
+    (r,) = run_cases([_ck_case("milk\neggs", fmt="plain", expected="CURRENT")])
+    assert not r["ok"] and "contains a checklist" in r["error"] and r["body"] == CK_NOTE["body"]
+
+
+def test_a_checklist_can_be_added_to_a_note_that_had_none():
+    case = _ck_case("- [ ] milk\n- [x] eggs", current=[], note={"body": "<h1>Shopping</h1><div>soon</div>", "plain": "Shopping\nsoon"},
+                    expected="CURRENT_MD")
+    (r,) = run_cases([case])
+    assert r["ok"], r
+    assert r["result"]["bridge_apply"] == [{"text": "milk", "done": False}, {"text": "eggs", "done": True}]
+
+
+def test_checklist_lines_without_a_bridge_are_refused():
+    case = _ck_case("- [ ] milk", current=None, note={"body": "<h1>Shopping</h1><div>soon</div>", "plain": "Shopping\nsoon"},
+                    expected="CURRENT_MD")
+    (r,) = run_cases([case])
+    assert not r["ok"] and "notes bridge" in r["error"]
 
 
 def test_if_notes_cannot_answer_the_safety_checks_nothing_is_changed():

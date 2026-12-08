@@ -164,5 +164,5 @@ try {
   var result = ctx.run([argJson]);
   process.stdout.write(JSON.stringify({ ok: true, result: result, state: { reminders: apps.Reminders._snapshot(), notes: apps.Notes._snapshot() }, stats: stats }));
 } catch (e) {
-  process.stdout.write(JSON.stringify({ ok: false, error: String(e && e.message || e) }));
+  process.stdout.write(JSON.stringify({ ok: false, error: String(e && e.message || e), state: { reminders: apps.Reminders._snapshot(), notes: apps.Notes._snapshot() } }));
 }
