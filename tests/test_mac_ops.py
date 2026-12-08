@@ -254,6 +254,98 @@ def test_creating_a_note_escapes_html_and_keeps_line_breaks():
     fails("note_create", {"title": "x", "folder": "Nope"}, "-1728")
 
 
+def test_plain_create_keeps_the_old_plain_text_shape():
+    created, state = ok("note_create", {"title": "Plain", "body": "line one\nline two"})
+    stored = [n for f in state["notes"]["folders"] if f["name"] == "Notes" for n in f["notes"] if n["id"] == created["id"]][0]
+    assert stored["body"] == "<h1>Plain</h1><div>line one<br>line two</div>"
+
+
+MD_BODY = """## Shopping
+
+Some **bold** and *italic* and ~~strike~~ and `code` and [a link](https://example.com).
+
+- milk
+- cheese
+  - soft cheese
+- bread
+
+1. first
+2. second
+
+| item | price |
+| --- | --- |
+| milk | 2 |
+
+```
+line one
+line two
+```
+
+---
+
+trailing line"""
+
+
+def test_creating_a_note_from_markdown_keeps_formatting():
+    created, state = ok("note_create", {"title": "Md note", "body": MD_BODY, "format": "markdown"})
+    stored = [n for f in state["notes"]["folders"] if f["name"] == "Notes" for n in f["notes"] if n["id"] == created["id"]][0]
+    body = stored["body"]
+    assert body.startswith("<h1>Md note</h1><h2>Shopping</h2>")
+    assert "<b>bold</b>" in body and "<i>italic</i>" in body and "<strike>strike</strike>" in body
+    assert '<a href="https://example.com">a link</a>' in body and "<code>code</code>" in body
+    assert "<ul><li>milk</li><li>cheese</li><ul><li>soft cheese</li></ul><li>bread</li></ul>" in body
+    assert "<ol><li>first</li><li>second</li></ol>" in body
+    assert "<table>" in body and "<td><div>milk</div></td>" in body
+    assert '<font face="Courier"><tt>line one</tt></font>' in body and "<hr>" in body
+    assert "<script>" not in body
+    fails("note_create", {"title": "x", "body": "- [ ] buy milk", "format": "markdown"}, "checklists are not supported")
+    fails("note_create", {"title": "x", "body": "hi", "format": "fancy"}, "format must be 'plain' or 'markdown'")
+
+
+def _fnv1a(text):
+    h = 0x811C9DC5
+    for ch in text:
+        h ^= ord(ch)
+        h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) & 0xFFFFFFFF
+    return "%08x" % h
+
+
+# The stored HTML of a real note, as the Mac probe dumped it: headings are bold divs
+# with a font size, lists are ul/ol, a table is wrapped in an object inside a div.
+RICH_BODY = (
+    '<div><b><font face=".AppleSystemUIFontBold"><span style="font-size: 24px">Trip plan</span></font></b></div>\n'
+    '<div><b><font face=".AppleSystemUIFontBold"><span style="font-size: 18px">Heading Two</span></font></b></div>\n'
+    '<div>Plain with <b>bold</b> and <a href="https://example.com/">a link</a>.</div>\n'
+    '<ul>\n<li>bullet one</li>\n<li>bullet two</li>\n</ul>\n'
+    '<div><object><table cellspacing="0" cellpadding="0" style="border-collapse: collapse; direction: ltr">\n<tbody>\n'
+    '<tr><td valign="top"><div>h1</div>\n</td><td valign="top"><div>h2</div>\n</td></tr>\n'
+    '<tr><td valign="top"><div>a</div>\n</td><td valign="top"><div>b</div>\n</td></tr>\n</tbody>\n'
+    '</table></object><br></div>\n'
+    '<div><hr/></div>\n<div>trailing line</div>\n'
+)
+
+
+def _rich_fixture():
+    fx = json.loads(json.dumps(FIXTURE))
+    fx["notes"]["accounts"][0]["folders"][0]["notes"][1]["body"] = RICH_BODY
+    return fx
+
+
+def test_reading_a_note_as_markdown_returns_formatting_without_the_title():
+    note = ok("note_read", {"id": "n2", "format": "markdown"}, _rich_fixture())[0]
+    assert note["format"] == "markdown" and note["title"] == "Trip plan"
+    assert "Trip plan" not in note["text"]                                        # the title is returned separately
+    assert note["text"].startswith("## Heading Two")
+    assert "**bold**" in note["text"] and "[a link](https://example.com/)" in note["text"]
+    assert "- bullet one" in note["text"] and "- bullet two" in note["text"]
+    assert "| h1 | h2 |" in note["text"] and "| a | b |" in note["text"]
+    assert note["text"].endswith("trailing line")
+    assert note["content_hash"] == _fnv1a(RICH_BODY)                               # the markdown hash is over the stored HTML
+    plain = ok("note_read", {"id": "n2"}, _rich_fixture())[0]
+    assert plain["content_hash"] != note["content_hash"] and plain["text"].startswith("Trip plan")
+    fails("note_read", {"id": "n2", "format": "fancy"}, "format must be 'plain' or 'markdown'")
+
+
 def test_the_selftest_only_note_delete_removes_exactly_one_note():
     _, state = ok("selftest_note_delete", {"id": "n1"})
     assert [n["id"] for f in state["notes"]["folders"] for n in f["notes"]] == ["n2", "n3", "n4"]
