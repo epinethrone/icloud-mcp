@@ -346,6 +346,37 @@ def test_reading_a_note_as_markdown_returns_formatting_without_the_title():
     fails("note_read", {"id": "n2", "format": "fancy"}, "format must be 'plain' or 'markdown'")
 
 
+def test_reading_markdown_decodes_the_bare_entities_notes_writes():
+    # Notes' own serializer writes &lt and &gt without the trailing semicolon when a
+    # letter follows (seen in a real note body dumped on the Mac), so both forms decode.
+    fx = json.loads(json.dumps(FIXTURE))
+    fx["notes"]["accounts"][0]["folders"][0]["notes"][1]["body"] = (
+        '<div><b><font face=".AppleSystemUIFontBold"><span style="font-size: 24px">Trip plan</span></font></b></div>\n'
+        '<div>before &ltscript&gtalert(1)&lt/script&gt after &amp; more</div>\n'
+    )
+    note = ok("note_read", {"id": "n2", "format": "markdown"}, fx)[0]
+    assert note["text"] == "before <script>alert(1)</script> after & more"
+
+
+def test_reading_markdown_after_a_rewrite_keeps_headings_and_code():
+    # After a scripted body rewrite (an append), Notes re-serializes the body: the bold
+    # font element is dropped, heading divs gain a trailing <br>, and a code line may be
+    # a bare <tt>. The body below follows a real post-append dump from the Mac.
+    fx = json.loads(json.dumps(FIXTURE))
+    fx["notes"]["accounts"][0]["folders"][0]["notes"][1]["body"] = (
+        '<div><b><span style="font-size: 24px">Trip plan</span></b><br></div>\n'
+        '<div><b><span style="font-size: 18px">Heading Two</span></b><br></div>\n'
+        '<div>Some <b>bold</b> text.</div>\n'
+        '<div><tt>code line</tt></div>\n'
+        '<ul>\n<li>eggs</li>\n</ul>\n'
+    )
+    note = ok("note_read", {"id": "n2", "format": "markdown"}, fx)[0]
+    assert note["text"].startswith("## Heading Two")
+    assert "Some **bold** text." in note["text"]
+    assert "```\ncode line\n```" in note["text"]
+    assert "- eggs" in note["text"]
+
+
 def test_the_selftest_only_note_delete_removes_exactly_one_note():
     _, state = ok("selftest_note_delete", {"id": "n1"})
     assert [n["id"] for f in state["notes"]["folders"] for n in f["notes"]] == ["n2", "n3", "n4"]

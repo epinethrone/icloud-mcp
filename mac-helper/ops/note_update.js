@@ -1,7 +1,8 @@
 // Change the text of one note: append text to it, or replace its text. Arguments: id, title (the note's current title),
 // expected_hash (content_hash from note_read, so a note that changed since it was read is never overwritten), text, mode
 // ("append" or "replace"), format ("plain" or "markdown"). Refuses locked notes, notes with attachments (rewriting their
-// body could drop the attachments) and notes in Recently Deleted. Before any change the old HTML is saved to
+// body could drop the attachments) and notes in Recently Deleted. One exception: a table is an attachment in Notes' data
+// model, and in markdown mode a table round-trips, so a note whose attachments are all tables may be rewritten. Before any change the old HTML is saved to
 // ~/Library/Application Support/icloud-mac-helper/note-backups/.
 // Text is escaped, never trusted as markup. "append" keeps the existing formatting; "replace" keeps the title as the heading
 // and turns the rest into the new text. With format=markdown the text is Markdown (headings, lists, tables, bold/italic,
@@ -194,7 +195,12 @@ function update(app, a, env) {
   if (folder !== null && RECENTLY_DELETED.indexOf(norm(folder)) >= 0) throw new Error("the note is in Recently Deleted. Nothing was changed.");
   var attachments;
   try { attachments = n.attachments().length; } catch (e3) { throw new Error("could not check the note for attachments. Nothing was changed."); }
-  if (attachments > 0) throw new Error("the note has " + attachments + " attachment(s); rewriting it could lose them, so it is not changed. Nothing was changed.");
+  if (attachments > 0) {
+    // A table counts as an attachment in Notes' data model. In markdown mode a table
+    // round-trips, so a note whose attachments are all tables may still be rewritten.
+    var tables = format === "markdown" ? (String(n.body() || "").match(/<table[\s>]/gi) || []).length : 0;
+    if (attachments > tables) throw new Error("the note has " + attachments + " attachment(s); rewriting it could lose them, so it is not changed. Nothing was changed.");
+  }
   var old = String(n.body() || "");
   var current = format === "markdown" ? contentHash(old) : contentHash(String(n.plaintext() || ""));
   if (current !== a.expected_hash) throw new Error("the note changed since it was read (content_hash " + a.expected_hash + " is now " + current + "). Read it again first. Nothing was changed.");

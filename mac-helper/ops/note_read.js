@@ -25,7 +25,10 @@ function findNote(app, id) {
 
 // ---- Notes HTML -> Markdown. Used only by the markdown read path below. ----
 function htmlUnescape(s) {
-  return String(s).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/&nbsp;/g, " ").replace(/&#39;/g, "'").replace(/&quot;/g, "\"");
+  // Notes' own serializer writes &lt and &gt without the trailing semicolon when a letter
+  // follows, so the bare legacy forms are decoded too. &amp is decoded last, so text the
+  // user typed as an entity (stored as &amp;lt;) still comes back as that entity.
+  return String(s).replace(/&lt;?/g, "<").replace(/&gt;?/g, ">").replace(/&nbsp;?/g, " ").replace(/&#39;?/g, "'").replace(/&quot;?/g, "\"").replace(/&amp;?/g, "&");
 }
 
 function parseHtml(html) {
@@ -74,25 +77,33 @@ function inlineToMd(node) {
 }
 
 function headingLevel(divNode) {
-  // Notes stores a heading as <div><b><font face=".AppleSystemUIFontBold">[<span style="font-size: NNpx">]text...
-  var kids = divNode.children || [];
+  // Notes stores a heading as a div whose only content is <b> around the heading text,
+  // usually through <font face=".AppleSystemUIFontBold"> and a <span> with the font size
+  // (24px -> 1, 18px -> 2, no size -> 3). After a scripted body rewrite Notes drops the
+  // font element and adds a trailing <br>, so both shapes are accepted.
+  var kids = (divNode.children || []).filter(function (c) { return c.tag !== "br"; });
   if (kids.length !== 1 || kids[0].tag !== "b") return 0;
   var b = kids[0].children || [];
-  if (b.length !== 1 || b[0].tag !== "font" || b[0].attrs.face !== ".AppleSystemUIFontBold") return 0;
-  var f = b[0].children || [];
-  if (f.length === 1 && f[0].tag === "span") {
-    var size = /font-size:\s*(\d+)px/.exec(f[0].attrs.style || "");
+  if (b.length === 1 && b[0].tag === "font") {
+    if (b[0].attrs.face !== ".AppleSystemUIFontBold") return 0;
+    b = b[0].children || [];
+  }
+  if (b.length === 1 && b[0].tag === "span") {
+    var size = /font-size:\s*(\d+)px/.exec(b[0].attrs.style || "");
     if (size) return +size[1] >= 24 ? 1 : (+size[1] >= 18 ? 2 : 3);
     return 3;
   }
-  if (f.length >= 1 && f.every(function (c) { return c.text !== undefined; })) return 3;
+  if (b.length >= 1 && b.every(function (c) { return c.text !== undefined; })) return 3;
   return 0;
 }
 
 function isCodeLine(divNode) {
-  // Notes stores a code line as <div><font face="Courier"><tt>text</tt></font></div>
-  var kids = divNode.children || [];
-  if (kids.length !== 1 || kids[0].tag !== "font" || kids[0].attrs.face !== "Courier") return null;
+  // Notes stores a code line as <div><font face="Courier"><tt>text</tt></font></div>;
+  // after a scripted rewrite the font element may be dropped, leaving the <tt>.
+  var kids = (divNode.children || []).filter(function (c) { return c.tag !== "br"; });
+  if (kids.length !== 1) return null;
+  if (kids[0].tag === "tt") return nodeText(kids[0]);
+  if (kids[0].tag !== "font" || kids[0].attrs.face !== "Courier") return null;
   var f = kids[0].children || [];
   if (f.length === 1 && f[0].tag === "tt") return nodeText(f[0]);
   if (f.length >= 1 && f.every(function (c) { return c.text !== undefined; })) return nodeText(kids[0]);
