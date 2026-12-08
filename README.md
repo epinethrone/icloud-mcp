@@ -2,10 +2,14 @@
 
 <!-- mcp-name: io.github.epinethrone/icloud-mcp -->
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/epinethrone/icloud-mcp/main/assets/readme/hero-dark.svg">
-  <img src="https://raw.githubusercontent.com/epinethrone/icloud-mcp/main/assets/readme/hero-light.svg" alt="iCloud MCP. Your iCloud, in your AI. Mail, Calendar, Contacts, Reminders, Notes, iCloud Drive, Maps, Messages and Health, for Claude, Codex, ChatGPT or any MCP client." width="100%">
-</picture>
+<img src="assets/logo.svg" alt="iCloud MCP" width="120">
+
+# Your iCloud, in your AI.
+
+Mail, Calendar, Contacts, Reminders, Notes, iCloud Drive, Maps, Messages and Health.<br>
+For Claude, Codex, ChatGPT or any MCP client. It asks before anything leaves.
+
+<sub>92 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
 
 <br>
 
@@ -15,7 +19,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-86868b?style=flat-square)](https://github.com/epinethrone/icloud-mcp/blob/main/LICENSE)
 [![icloud-mcp MCP server on Glama](https://glama.ai/mcp/servers/epinethrone/icloud-mcp/badges/score.svg)](https://glama.ai/mcp/servers/epinethrone/icloud-mcp)
 
-**[Run it on this computer ›](#run-it-locally)** &nbsp;&nbsp; **[Host it for every device ›](#quick-start)** &nbsp;&nbsp; **[Claude Desktop in one click ›](#claude-desktop-in-one-click)**
+**[Visit the website ›](https://epinethrone.github.io/icloud-mcp/)** &nbsp;&nbsp; **[Run it on this computer ›](#run-it-locally)** &nbsp;&nbsp; **[Host it for every device ›](#quick-start)** &nbsp;&nbsp; **[Claude Desktop in one click ›](#claude-desktop-in-one-click)**
 
 </div>
 
@@ -29,10 +33,36 @@ It runs on your own machine, keeps your password there, and asks before anything
 
 <br>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/epinethrone/icloud-mcp/main/assets/readme/apps-dark.svg">
-  <img src="https://raw.githubusercontent.com/epinethrone/icloud-mcp/main/assets/readme/apps-light.svg" alt="Ten apps, one connector: Mail (25 tools), Calendar (12), Contacts (11), Reminders (10), Notes (9), iCloud Drive (10), Maps (2), Messages (4), Health (4) and Shortcuts (2), plus a health check." width="100%">
-</picture>
+<div align="center">
+
+## Ten apps. One connector.
+
+Plus a health check that tests every service in one call.
+
+</div>
+
+<table>
+<tr>
+<td width="33%" valign="top"><img src="assets/icons/mail.svg" alt="" width="46"><br><b>Mail</b> · 25 tools<br>Search every folder, read whole threads, reply and file away.</td>
+<td width="33%" valign="top"><img src="assets/icons/calendar.svg" alt="" width="46"><br><b>Calendar</b> · 12 tools<br>Find free time, plan, move and answer invitations.</td>
+<td width="33%" valign="top"><img src="assets/icons/contacts.svg" alt="" width="46"><br><b>Contacts</b> · 11 tools<br>Find anyone, even misspelled. Addresses, phones, emails.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="assets/icons/reminders.svg" alt="" width="46"><br><b>Reminders</b> · 10 tools<br>Repeating, with alerts, live through EventKit.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/notes.svg" alt="" width="46"><br><b>Notes</b> · 9 tools<br>Read, edit and organise into folders.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/drive.svg" alt="" width="46"><br><b>iCloud Drive</b> · 10 tools<br>Search inside documents, send, write and tidy files.<br><sub>WITH THE MAC HELPER</sub></td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="assets/icons/maps.svg" alt="" width="46"><br><b>Maps</b> · 2 tools<br>Travel times by bike, car, foot or transit. Find places.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/messages.svg" alt="" width="46"><br><b>Messages</b> · 4 tools<br>Read and search your chats. Sending waits for your OK.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/health.svg" alt="" width="46"><br><b>Health</b> · 4 tools<br>Sleep, steps and heart rate per day, from your iPhone.<br><sub>WITH THE MAC HELPER</sub></td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="assets/icons/shortcuts.svg" alt="" width="46"><br><b>Shortcuts</b> · 2 tools<br>Run only the shortcuts you allow, listed twice.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%"></td>
+<td width="33%"></td>
+</tr>
+</table>
 
 <br><br>
 
@@ -104,10 +134,16 @@ and hands-on runs against a live iCloud account for the quirks only Apple's serv
 
 <br>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/epinethrone/icloud-mcp/main/assets/readme/how-dark.svg">
-  <img src="https://raw.githubusercontent.com/epinethrone/icloud-mcp/main/assets/readme/how-light.svg" alt="How it works: your AI (Claude, Codex, ChatGPT or any MCP client) connects to icloud-mcp over OAuth and MCP, or starts it on your computer. icloud-mcp talks to iCloud Mail, Calendar and Contacts over IMAP, SMTP, CalDAV and CardDAV. An optional Mac helper connects out to the server over pinned TLS and handles Reminders, Notes, iCloud Drive, Maps, Messages and Health on your Mac. An optional menu bar app controls the server through a private admin port on the same Mac." width="100%">
-</picture>
+<div align="center">
+
+## How it works.
+
+</div>
+
+| | | | | |
+|---|---|---|---|---|
+| **Your AI**<br>Claude, Codex, ChatGPT… | → OAuth + MCP → | **icloud-mcp**<br>on your server or your Mac | → IMAP · SMTP · CalDAV · CardDAV → | **iCloud**<br>Mail · Calendar · Contacts |
+| **Menu bar app**<br>optional, on the same Mac | → admin, this Mac only → | **Mac helper**<br>optional, connects out over pinned TLS | → EventKit · MapKit → | **On your Mac**<br>Reminders · Notes · Drive · Maps · Messages · Health |
 
 <p align="center">Mail, Calendar and Contacts use Apple's standard protocols.<br>Reminders, Notes, iCloud Drive, Maps, Messages and Health go through an optional helper on your Mac.<br>It connects out, so your Mac never opens a port.</p>
 
@@ -685,7 +721,7 @@ pytest tests --ignore=tests/integration      # offline tests, no network
 sudo apt install dovecot-imapd && dev/start_local_stack.sh
 pytest tests                                 # adds integration tests against local Dovecot, an SMTP sink and Radicale
 python packaging/mcpb/build.py               # builds the Claude Desktop extension into dist/
-python dev/readme_art.py                     # redraws the README artwork in assets/readme/
+python dev/make_icons.py                     # regenerates the binary icons from assets/logo.svg
 ```
 
 `dev/e2e_http.py` drives a running server over HTTP (OAuth plus tool calls). Local test servers accept things iCloud doesn't (see the quirks above), so treat `selftest` and a manual run against a real account as part of testing any change.
