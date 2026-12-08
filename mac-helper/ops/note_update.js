@@ -21,6 +21,10 @@ var RECENTLY_DELETED = ["recently deleted", "onlangs verwijderd", "zuletzt gelö
 function norm(s) { return String(s || "").replace(/\s+/g, " ").trim().toLowerCase(); }
 function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 
+// escAttr is esc for a double-quoted attribute value: the quote itself is escaped too,
+// so a value can never end the attribute early.
+function escAttr(s) { return esc(s).replace(/"/g, "&quot;"); }
+
 // FNV-1a: the same function note_read uses for content_hash.
 function contentHash(text) {
   var h = 0x811c9dc5;
@@ -47,7 +51,7 @@ function mdInline(s) {
   s = s.replace(/`([^`\n]+)`/g, function (m, c) { code.push("<code>" + c + "</code>"); return "\u0000" + (code.length - 1) + "\u0000"; });
   s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, function (m, text, url) {
     if (!/^(https?:\/\/|mailto:)[^\s"'<>]+$/.test(url)) return m;
-    return "<a href=\"" + esc(url) + "\">" + mdInlineInner(text) + "</a>";
+    return "<a href=\"" + escAttr(url) + "\">" + mdInlineInner(text) + "</a>";
   });
   s = mdInlineInner(s);
   s = s.replace(/\u0000(\d+)\u0000/g, function (m, i) { return code[+i]; });
@@ -221,7 +225,10 @@ function htmlUnescape(s) {
 function parseHtml(html) {
   var root = { tag: "", children: [] };
   var stack = [root];
-  var re = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)/g;
+  // The three attribute-value forms are disjoint by first character: an unquoted value
+  // never starts with a quote. If a quoted value could also match as an unquoted one, a
+  // tag full of attributes would make this pattern backtrack exponentially.
+  var re = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"'][^\s>]*))?)*)\s*(\/?)>|([^<]+)/g;
   var m;
   while ((m = re.exec(html)) !== null) {
     if (m[5] !== undefined) { stack[stack.length - 1].children.push({ text: htmlUnescape(m[5]) }); continue; }

@@ -393,6 +393,52 @@ def test_reading_markdown_after_a_rewrite_keeps_headings_and_code():
     assert "- eggs" in note["text"]
 
 
+def test_reading_markdown_with_every_attribute_form():
+    # Double-quoted, single-quoted, unquoted and bare attributes, a comment and a
+    # self-closing tag: the HTML reader takes them all in stride.
+    fx = json.loads(json.dumps(FIXTURE))
+    fx["notes"]["accounts"][0]["folders"][0]["notes"][1]["body"] = (
+        '<div><b><font face=".AppleSystemUIFontBold"><span style="font-size: 24px">Trip plan</span></font></b></div>\n'
+        "<div data-note='single' data-count=3 hidden>Text with <a href=\"https://example.com/x?a=1&amp;b=2\" title='Example'>a link</a>.</div>\n"
+        '<!-- a comment with <b>markup</b> inside -->\n'
+        '<div>After the comment<br/>with a break</div>\n'
+        '<input type=checkbox checked>\n'
+        '<div data-empty="" data-single=\'\'>last line</div>\n'
+    )
+    note = ok("note_read", {"id": "n2", "format": "markdown"}, fx)[0]
+    assert note["text"] == "Text with [a link](https://example.com/x?a=1&amp;b=2).\nAfter the comment\nwith a break\nlast line"
+
+
+def test_reading_markdown_does_not_hang_on_pathological_attributes():
+    # Regression test for the CodeQL inefficient-regex alert on the HTML reader: a tag
+    # whose attributes are all name + empty-quoted-value pairs used to make the tag
+    # pattern backtrack exponentially (2.7s at 24 repetitions, x16 for every four more),
+    # because a quoted value could also match as an unquoted one. The harness kills the
+    # script after 30 seconds, so finishing at all is the assertion.
+    fx = json.loads(json.dumps(FIXTURE))
+    fx["notes"]["accounts"][0]["folders"][0]["notes"][1]["body"] = "<h1>Trip plan</h1>" + "<A -=" + '"" -=' * 60
+    note = ok("note_read", {"id": "n2", "format": "markdown"}, fx)[0]
+    assert note["title"] == "Trip plan"
+
+
+def test_the_shared_note_blocks_are_identical_in_the_scripts_that_share_them():
+    # The Markdown writer lives in note_create.js and note_update.js, the HTML reader in
+    # note_read.js and note_update.js; a fix must land in both copies of a block.
+    def common_prefix(first, second, marker):
+        def block(name):
+            lines = (OPS / name).read_text().splitlines()
+            return lines[next(i for i, l in enumerate(lines) if marker in l):]
+        n = 0
+        for x, y in zip(block(first), block(second)):
+            if x != y:
+                break
+            n += 1
+        return n
+
+    assert common_prefix("note_create.js", "note_update.js", "Markdown support. Shared block") > 150
+    assert common_prefix("note_read.js", "note_update.js", "Notes HTML -> Markdown. Shared block") > 200
+
+
 CHECKLIST_BODY = (
     '<div><b><font face=".AppleSystemUIFontBold"><span style="font-size: 24px">Trip plan</span></font></b></div>\n'
     '<ul>\n<li>milk</li>\n<li>eggs</li>\n<li>bread</li>\n</ul>\n'

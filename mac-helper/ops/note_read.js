@@ -47,7 +47,10 @@ function htmlUnescape(s) {
 function parseHtml(html) {
   var root = { tag: "", children: [] };
   var stack = [root];
-  var re = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)/g;
+  // The three attribute-value forms are disjoint by first character: an unquoted value
+  // never starts with a quote. If a quoted value could also match as an unquoted one, a
+  // tag full of attributes would make this pattern backtrack exponentially.
+  var re = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"'][^\s>]*))?)*)\s*(\/?)>|([^<]+)/g;
   var m;
   while ((m = re.exec(html)) !== null) {
     if (m[5] !== undefined) { stack[stack.length - 1].children.push({ text: htmlUnescape(m[5]) }); continue; }

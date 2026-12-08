@@ -7,6 +7,10 @@
 // items, and removes the note again if that cannot be done. This script never fakes a checklist.
 function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 
+// escAttr is esc for a double-quoted attribute value: the quote itself is escaped too,
+// so a value can never end the attribute early.
+function escAttr(s) { return esc(s).replace(/"/g, "&quot;"); }
+
 // ---- Markdown support. Shared block: keep identical in note_create.js and note_update.js. ----
 var CHECKLIST_RE = /^(\s*)[-*]\s+\[([ xX])\](?:\s+(.*))?$/;
 
@@ -18,7 +22,7 @@ function mdInline(s) {
   s = s.replace(/`([^`\n]+)`/g, function (m, c) { code.push("<code>" + c + "</code>"); return "\u0000" + (code.length - 1) + "\u0000"; });
   s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, function (m, text, url) {
     if (!/^(https?:\/\/|mailto:)[^\s"'<>]+$/.test(url)) return m;
-    return "<a href=\"" + esc(url) + "\">" + mdInlineInner(text) + "</a>";
+    return "<a href=\"" + escAttr(url) + "\">" + mdInlineInner(text) + "</a>";
   });
   s = mdInlineInner(s);
   s = s.replace(/\u0000(\d+)\u0000/g, function (m, i) { return code[+i]; });
