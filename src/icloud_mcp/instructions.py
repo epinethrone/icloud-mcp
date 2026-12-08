@@ -144,6 +144,8 @@ _TOOL_MAP: list[tuple[str, list[str]]] = [
                    "reminders_list_lists (ids when a name repeats)",
                    "reminders_create_reminder / reminders_update_reminder / reminders_complete_reminder",
                    "reminders_move_reminder (to another list) / reminders_delete_reminder",
+                   "reminders_list_sections / reminders_create_section / reminders_move_reminder_to_section (sections in a list)",
+                   "reminders_list_subtasks / reminders_create_subtask (subtasks under a reminder)",
                    "reminders_create_list / reminders_update_list / reminders_delete_list"]),
     ("Notes", ["notes_list_notes (list or search), then notes_read_note", "notes_create_note",
                "notes_append_to_note (add) / notes_update_note (rewrite)", "notes_move_note / notes_delete_note",
