@@ -14,6 +14,8 @@
 import EventKit
 import Foundation
 import CoreLocation
+import ObjectiveC
+import Darwin
 
 // MARK: - Output helpers
 
@@ -199,20 +201,128 @@ func dueISO(_ comps: DateComponents?) -> String? {
 
 // MARK: - URL, location and tags
 //
-// What the Reminders app shows that EventKit also exposes, and what it does not: EKCalendarItem.url is a real field; a
-// location reminder is an alarm with a structured location and a proximity (arrive/leave); tags are #hashtags in the notes,
-// which the app indexes (there is no tags field anywhere). Subtasks, flags, assigning a reminder to a person and image
-// attachments have no EventKit API at all: EKReminder has no parent/child, flagged, assignee or attachment property, and
-// EKCalendarItem.attendees is read-only. Those are Reminders-app-only features and are not implemented here.
+// What the Reminders app shows that EventKit also exposes, and what it does not: a location reminder is an alarm with
+// a structured location and a proximity (arrive/leave); tags are #hashtags in the notes, which the app indexes (there
+// is no tags field anywhere). EKCalendarItem.url is a real field but the Mac app never shows it (confirmed Apple
+// limitation, 2026-12-08: BRO3886/rem issue #26, go-eventkit): the app's URL field is a REMURLAttachment on the
+// underlying REMReminder in the private ReminderKit framework, written by the bridge below. EKCalendarItem.url is still
+// set as well: iOS does show it, and it is the fallback when the bridge cannot run. Subtasks, flags, assigning a
+// reminder to a person and image attachments have no EventKit API at all: EKReminder has no parent/child, flagged,
+// assignee or attachment property, and EKCalendarItem.attendees is read-only. Those are Reminders-app-only features
+// and are not implemented here.
 
-/// A URL for the reminder (EKCalendarItem.url): the link the Reminders app shows on the reminder. Only http(s), with a
-/// host, at most 2000 characters; anything else is refused rather than stored half-understood.
+/// A URL for the reminder (EKCalendarItem.url, plus the REMURLAttachment the Mac app shows — see the bridge below).
+/// Only http(s), with a host, at most 2000 characters; anything else is refused rather than stored half-understood.
 func parseURL(_ s: String) -> URL {
     guard s.count <= 2000, let url = URL(string: s), let scheme = url.scheme?.lowercased(),
           (scheme == "http" || scheme == "https"), let host = url.host, !host.isEmpty else {
         fail("url must be an http(s) address")
     }
     return url
+}
+
+// MARK: - ReminderKit URL bridge (private API)
+//
+// Port of go-eventkit's ReminderKit bridge (reminders/bridge_darwin.m): load the private framework at runtime, pull
+// the REMReminder out of the EKReminder via backingObject._remObject, and write the attachment through a REMSaveRequest.
+// Every step is guarded by respondsToSelector/isKindOfClass checks, so it silently no-ops (false/nil) if Apple changes
+// the private API in a future macOS release; callers always fall back to EKCalendarItem.url. The write must happen
+// AFTER the EventKit save, on a freshly re-fetched reminder, so the REMReminder exists.
+
+/// True when the private ReminderKit framework loads on this macOS. Checked once per process (one process per op).
+let reminderKitLoaded: Bool = {
+    let h1 = dlopen("/System/Library/PrivateFrameworks/ReminderKit.framework/ReminderKit", RTLD_NOW | RTLD_LAZY)
+    let h2 = dlopen("/System/Library/PrivateFrameworks/ReminderKitInternal.framework/ReminderKitInternal", RTLD_NOW | RTLD_LAZY)
+    return h1 != nil && h2 != nil
+}()
+
+/// Walk a class and its superclasses for an ivar by name (the private layout puts _remObject on a superclass).
+func findIvar(_ cls: AnyClass, _ name: String) -> Ivar? {
+    var c: AnyClass? = cls
+    while let k = c {
+        if let v = class_getInstanceVariable(k, name) { return v }
+        c = class_getSuperclass(k)
+    }
+    return nil
+}
+
+/// The REMReminder behind an EKReminder, via backingObject._remObject. nil when the private layout changed.
+func remReminder(from r: EKReminder) -> NSObject? {
+    let sel = NSSelectorFromString("backingObject")
+    guard r.responds(to: sel),
+          let bo = r.perform(sel)?.takeUnretainedValue() as? NSObject,
+          let ivar = findIvar(type(of: bo), "_remObject"),
+          let remObj = object_getIvar(bo, ivar) as? NSObject,
+          let remClass = objc_getClass("REMReminder") as? AnyClass,
+          remObj.isKind(of: remClass) else { return nil }
+    return remObj
+}
+
+/// The REMStore behind a REMReminder: ivar _store first, then the -store method.
+func remStore(from remReminder: NSObject) -> NSObject? {
+    guard let storeClass = objc_getClass("REMStore") as? AnyClass else { return nil }
+    if let ivar = findIvar(type(of: remReminder), "_store"),
+       let s = object_getIvar(remReminder, ivar) as? NSObject, s.isKind(of: storeClass) { return s }
+    let sel = NSSelectorFromString("store")
+    if remReminder.responds(to: sel),
+       let s = remReminder.perform(sel)?.takeUnretainedValue() as? NSObject, s.isKind(of: storeClass) { return s }
+    return nil
+}
+
+/// The URL the Reminders app shows, read from the REMURLAttachment. nil when there is none or the bridge is unavailable.
+func readURLAttachment(from r: EKReminder) -> String? {
+    guard reminderKitLoaded, let rem = remReminder(from: r) else { return nil }
+    let ctxSel = NSSelectorFromString("attachmentContext")
+    guard rem.responds(to: ctxSel),
+          let ctx = rem.perform(ctxSel)?.takeUnretainedValue() as? NSObject else { return nil }
+    let attsSel = NSSelectorFromString("urlAttachments")
+    guard ctx.responds(to: attsSel),
+          let atts = ctx.perform(attsSel)?.takeUnretainedValue() as? NSArray,
+          atts.count > 0,
+          let first = atts.firstObject as? NSObject else { return nil }
+    let urlSel = NSSelectorFromString("url")
+    guard first.responds(to: urlSel),
+          let u = first.perform(urlSel)?.takeUnretainedValue() else { return nil }
+    if let nsurl = u as? NSURL { return nsurl.absoluteString }
+    if let s = u as? String { return s }
+    return nil
+}
+
+/// Write (or clear, when url is nil/empty) the URL attachment the Reminders app shows. Best-effort: false when the
+/// private API is unavailable or any step fails; the caller keeps EKCalendarItem.url as the fallback.
+func writeURLAttachment(_ ekReminder: EKReminder, _ url: String?) -> Bool {
+    guard reminderKitLoaded,
+          let rem = remReminder(from: ekReminder),
+          let store = remStore(from: rem),
+          let saveReqClass = objc_getClass("REMSaveRequest") as? AnyClass,
+          let uninit = class_createInstance(saveReqClass, 0) as? NSObject else { return false }
+    let initSel = NSSelectorFromString("initWithStore:")
+    guard uninit.responds(to: initSel),
+          let saveReq = uninit.perform(initSel, with: store)?.takeUnretainedValue() as? NSObject else { return false }
+    let updateSel = NSSelectorFromString("updateReminder:")
+    guard saveReq.responds(to: updateSel),
+          let changeItem = saveReq.perform(updateSel, with: rem)?.takeUnretainedValue() as? NSObject else { return false }
+    let ctxSel = NSSelectorFromString("attachmentContext")
+    guard changeItem.responds(to: ctxSel),
+          let attachCtx = changeItem.perform(ctxSel)?.takeUnretainedValue() as? NSObject else { return false }
+    if let url = url, !url.isEmpty {
+        let setSel = NSSelectorFromString("setURLAttachmentWithURL:")
+        guard attachCtx.responds(to: setSel), let u = NSURL(string: url) else { return false }
+        _ = attachCtx.perform(setSel, with: u)
+    } else {
+        let removeSel = NSSelectorFromString("removeURLAttachments")
+        guard attachCtx.responds(to: removeSel) else { return false }
+        _ = attachCtx.perform(removeSel)
+    }
+    let saveSel = NSSelectorFromString("saveSynchronouslyWithError:")
+    guard saveReq.responds(to: saveSel),
+          let method = class_getInstanceMethod(type(of: saveReq), saveSel) else { return false }
+    // saveSynchronouslyWithError: returns BOOL with an NSError** out-param, which perform(_:) cannot express:
+    // call its implementation directly.
+    typealias SaveSyncFn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>) -> Bool
+    let fn = unsafeBitCast(method_getImplementation(method), to: SaveSyncFn.self)
+    var err: NSError?
+    return fn(saveReq, saveSel, &err)
 }
 
 func parseLatitude(_ s: String) -> Double {
@@ -302,7 +412,7 @@ func reminderJSON(_ r: EKReminder) -> [String: Any] {
     var out: [String: Any] = ["id": bareId(r.calendarItemIdentifier), "title": r.title ?? "", "notes": r.notes ?? "", "completed": r.isCompleted,
             "due": jsonOrNull(dueISO(r.dueDateComponents)), "priority": r.priority,
             "list": r.calendar.title, "list_id": r.calendar.calendarIdentifier, "account": r.calendar.source.title]
-    if let u = r.url?.absoluteString { out["url"] = u }
+    if let u = readURLAttachment(from: r) ?? r.url?.absoluteString { out["url"] = u }
     if let rule = r.recurrenceRules?.first { out["repeat"] = ruleText(rule) }
     let alerts: [[String: Any]] = (r.alarms ?? []).compactMap { a in
         if let loc = locationJSON(a) { return ["location": loc] }
@@ -536,7 +646,16 @@ case "reminder_create":
     if let newAlarms = newAlarms { for a in newAlarms { r.addAlarm(a) } }
     if let newLoc = newLoc { r.addAlarm(newLoc) }
     saveOrFail(r)
-    printJSON(reminderJSON(r))
+    var saved = r
+    if let urlString = args["url"] as? String {
+        // The app-visible URL lives in a REMURLAttachment (private ReminderKit); EKCalendarItem.url above is not
+        // shown by the Mac app. Must happen AFTER the save so the REMReminder exists; re-fetch so the change item is
+        // built on the saved instance. Best-effort: the EKCalendarItem.url is already set if the bridge cannot run.
+        let fresh = findReminder(id: bareId(r.calendarItemIdentifier))
+        _ = writeURLAttachment(fresh, urlString)
+        saved = findReminder(id: bareId(r.calendarItemIdentifier))
+    }
+    printJSON(reminderJSON(saved))
 
 case "reminder_update":
     ensureAccess()
@@ -578,7 +697,15 @@ case "reminder_update":
         if let old = existingLocationAlarm(r) { r.removeAlarm(old) }
     }
     saveOrFail(r)
-    printJSON(reminderJSON(r))
+    var saved = r
+    if touchesURL {
+        // See reminder_create: the attachment write happens after the save, on a freshly re-fetched reminder.
+        // "" clears the attachment; anything else sets it. Best-effort, EKCalendarItem.url is already set.
+        let fresh = findReminder(id: id)
+        _ = writeURLAttachment(fresh, urlArg?.isEmpty == true ? nil : urlArg)
+        saved = findReminder(id: id)
+    }
+    printJSON(reminderJSON(saved))
 
 case "reminder_complete":
     ensureAccess()
@@ -676,6 +803,16 @@ case "reminder_list_delete":
     }
     do { try store.removeCalendar(list, commit: true) } catch { fail("could not delete the list: \(error.localizedDescription)") }
     printJSON(["deleted": true, "name": list.title, "reminders_deleted": count])
+
+case "reminder_url_attachment":
+    // Diagnostic only (not exposed by the server): reads the REMURLAttachment directly, so a test can tell the
+    // app-visible URL apart from EKCalendarItem.url. Run the binary directly on the Mac for this.
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    let r = findReminder(id: id)
+    printJSON(["id": bareId(r.calendarItemIdentifier), "title": r.title ?? "",
+               "url_attachment": jsonOrNull(readURLAttachment(from: r)),
+               "url": jsonOrNull(r.url?.absoluteString), "bridge": reminderKitLoaded])
 
 default:
     fail("unknown operation \(op)")

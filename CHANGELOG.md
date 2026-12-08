@@ -13,6 +13,12 @@ Update the Mac helper before the server whenever its version changes.
   person and image attachments have no EventKit API behind them, so they are not offered: `EKReminder` has no
   parent/child, flagged, assignee or attachment property, and `EKCalendarItem.attendees` is read-only.
 
+- **Mac helper 0.9.1: the URL field the Reminders app shows now works.** EKCalendarItem.url is not displayed by
+  the Mac app (confirmed Apple limitation), so the helper now also writes the URL as a REMURLAttachment through the
+  private ReminderKit framework (port of go-eventkit's bridge), guarded so it falls back to EKCalendarItem.url when the
+  private API is unavailable. The list view prefers the attachment URL. A diagnostic `reminder_url_attachment`
+  operation reads the attachment directly.
+
 - **Review fixes on the 0.9.0 change.** An empty URL is accepted as "clear" and never validated as an address;
   tag dedupe splits on any whitespace, not only spaces; the location radius is clamped to the system maximum.
 
