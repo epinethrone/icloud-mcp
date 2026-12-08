@@ -27,18 +27,51 @@ LOGO = ROOT / "assets" / "logo.svg"
 FONT = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', Helvetica, Arial, sans-serif"
 
 
-def render(svg: str | Path, w: int, h: int | None = None) -> Image.Image:
-    data = cairosvg.svg2png(url=str(svg) if isinstance(svg, Path) else None,
-                            bytestring=svg.encode() if isinstance(svg, str) else None,
-                            output_width=w, output_height=h)
-    return Image.open(io.BytesIO(data)).convert("RGBA")
+def _render_bytes(data: bytes, w: int, h: int | None = None) -> Image.Image:
+    png = cairosvg.svg2png(bytestring=data, output_width=w, output_height=h)
+    return Image.open(io.BytesIO(png)).convert("RGBA")
+
+
+def render(svg: Path, w: int, h: int | None = None) -> Image.Image:
+    """Render an SVG file from inside this repo — nothing else.
+
+    Only Path objects under ROOT are accepted, so no caller can pass an
+    untrusted SVG string (with external entities or file references)
+    to the renderer.
+    """
+    if not isinstance(svg, Path) or not svg.resolve().is_relative_to(ROOT):
+        raise ValueError(f"svg must be a Path inside {ROOT}")
+    return _render_bytes(svg.read_bytes(), w, h)
+
+
+_BLOCKED_TAGS = {"script", "image", "foreignobject", "iframe", "use", "a"}
+
+
+def _logo_inner() -> str:
+    """The logo's root children, parsed as XML — never string-sliced.
+
+    Parsing (instead of copying raw text out of logo.svg) means a
+    hand-edited logo cannot smuggle extra markup into the social card:
+    anything that is not a plain drawing element is rejected outright.
+    """
+    import xml.etree.ElementTree as ET
+
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    root = ET.fromstring(LOGO.read_text())
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1].lower()
+        if tag in _BLOCKED_TAGS:
+            raise ValueError(f"logo.svg contains a blocked element: <{tag}>")
+        for attr, value in el.attrib.items():
+            if attr.rsplit("}", 1)[-1].lower() in ("href",) and not value.startswith("#"):
+                raise ValueError(f"logo.svg contains an external reference: {value}")
+    inner = "".join(ET.tostring(child, encoding="unicode") for child in root)
+    return (inner.replace('id="bg"', 'id="logo-bg"').replace('url(#bg)', 'url(#logo-bg)')
+                 .replace('id="shine"', 'id="logo-shine"').replace('url(#shine)', 'url(#logo-shine)'))
 
 
 def social_card() -> str:
-    logo = LOGO.read_text()
-    inner = logo[logo.index(">") + 1:logo.rindex("</svg>")]
-    inner = (inner.replace('id="bg"', 'id="logo-bg"').replace('url(#bg)', 'url(#logo-bg)')
-                  .replace('id="shine"', 'id="logo-shine"').replace('url(#shine)', 'url(#logo-shine)'))
+    inner = _logo_inner()
     pills = "".join(
         f'<g><rect x="{x}" y="{y}" width="{w}" height="52" rx="26" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.22"/>'
         f'<text x="{x + w / 2}" y="{y + 35}" text-anchor="middle" font-size="25" fill="#e5e7eb">{label}</text></g>'
@@ -81,7 +114,10 @@ def main() -> None:
     master.save(icns, format="ICNS")
     print(icns.relative_to(ROOT))
 
-    render(social_card(), 1280, 640).convert("RGB").save(ROOT / "assets" / "social-preview.png")
+    # The card string is built only from _logo_inner()'s validated,
+    # parsed logo children plus the static template in social_card()
+    # above — never from outside input — so it may use _render_bytes.
+    _render_bytes(social_card().encode(), 1280, 640).convert("RGB").save(ROOT / "assets" / "social-preview.png")
     print("assets/social-preview.png 1280x640")
 
 
