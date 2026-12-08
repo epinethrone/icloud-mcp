@@ -5,6 +5,14 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Mac helper 0.9.2: place search returns opening hours.** `maps_search_places` places (and the resolved places in
+  `maps_get_travel_time`) now carry `opening_hours` and `open_now` when Apple Maps knows the hours: all seven days,
+  Monday first, each with `opens`/`closes` intervals in the place's local time, and `open_now` worked out in the
+  place's own time zone. MapKit exposes no public hours property (checked on the macOS 27 SDK), so the Maps program
+  reads the hours Apple Maps itself shows from the map item's underlying place data through runtime introspection,
+  validates the whole week (seven weekdays, whole-minute intervals within the day, no overlaps) and omits both
+  fields entirely when the data is missing or malformed: hours are never guessed, and no other data source is used.
+
 - **Mac helper 0.9.0: reminders can carry a link, tags and a location.** `reminder_create` and `reminder_update` take
   `url` (an http(s) link shown on the reminder; `""` clears it on update), `tags` (single words, stored as #hashtags in
   the notes, which the Reminders app indexes) and a location alarm (`location_latitude` and `location_longitude`,

@@ -453,6 +453,7 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 `maps_get_travel_time`, `maps_search_places`
 
 - Travel time and distance between two places for walking, cycling, driving or public transport, for a departure or arrival time (public transport gives a time, not a route). Places are addresses, names or `lat,lon`; the destination is looked up near the origin, and the result names both resolved places so a wrong match is visible.
+- Place results carry opening hours and whether the place is open now, when Apple Maps knows them: `opening_hours` lists all seven days, Monday first, each with its `opens`/`closes` intervals (`24:00` is midnight at the end of the day; an empty list is a closed day), and `open_now` is worked out in the place's own time zone. MapKit has no public hours property, so the Maps program reads the hours Apple Maps itself shows from the map item's underlying place data, validated day by day; a place whose hours are missing or do not check out gets neither field, never a guess.
 - With Maps on, calendar travel time uses a measured value when the owner has one and otherwise an Apple Maps estimate, always labelled as one; never an invented number. Repeat questions within 10 minutes are answered from a cache.
 - Runs through MapKit on the Mac (`bin/maps-cli`, built by the installer). It needs no permission and never uses the Mac's own location. Turn it on with `ENABLE_MAPS=true`.
 
