@@ -129,6 +129,8 @@ def _check_repeat(rule: str | None) -> None:
 def _check_url(url: str | None) -> None:
     if url is None:
         return
+    if url == "":
+        return
     scheme, _, rest = url.lower().partition("://")
     if len(url) > 2000 or scheme not in ("http", "https") or not rest.split("/")[0]:
         raise ToolError("url must be an http(s) address (at most 2000 characters).")

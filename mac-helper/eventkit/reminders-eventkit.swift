@@ -239,7 +239,7 @@ func makeLocationAlarm(lat: String?, lon: String?, title: String?, radius: Int?,
     }
     let place = EKStructuredLocation(title: title ?? "")
     place.geoLocation = CLLocation(latitude: parseLatitude(latS), longitude: parseLongitude(lonS))
-    place.radius = Double(radius ?? 0)
+    place.radius = min(Double(radius ?? 0), 100000)
     let alarm = EKAlarm()
     alarm.structuredLocation = place
     alarm.proximity = prox
@@ -267,7 +267,7 @@ func applyTags(_ notes: String?, _ tagsArg: String) -> String {
         }
     }
     var out = notes ?? ""
-    let have = Set(out.split(separator: " ").map { $0.lowercased() })
+    let have = Set(out.split { $0 == " " || $0 == "\t" || $0 == "\n" }.map { $0.lowercased() })
     for t in tags where !have.contains("#" + t.lowercased()) {
         out += (out.isEmpty ? "" : " ") + "#" + t
     }

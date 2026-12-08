@@ -13,6 +13,9 @@ Update the Mac helper before the server whenever its version changes.
   person and image attachments have no EventKit API behind them, so they are not offered: `EKReminder` has no
   parent/child, flagged, assignee or attachment property, and `EKCalendarItem.attendees` is read-only.
 
+- **Review fixes on the 0.9.0 change.** An empty URL is accepted as "clear" and never validated as an address;
+  tag dedupe splits on any whitespace, not only spaces; the location radius is clamped to the system maximum.
+
 - **The dashboard works better with a screen reader.** The row arrows are no longer read out, the Overview table has a
   caption and headers, the waiting count is said in words, results and newly arrived requests are announced, focus stays
   in place through live updates, a request chosen on Approvals is scrolled to and focused, and Undo goes away after its
