@@ -56,6 +56,9 @@ OP_MIN_HELPER: dict[str, str] = {
                                                ("reminder_create", ("repeat", "alerts_before", "alerts_at")),
                                                ("reminder_update", ("repeat", "clear_repeat", "alerts_before", "alerts_at")))
        for arg in args},
+    # 0.9.3: restoring a note from its backup (the helper runs it itself when a checklist rewrite
+    # cannot be completed; it is listed so the two operation tables agree)
+    "note_checklist_restore": "0.9.3",
     # 0.9.0: URL, tags and location alarms on reminders
     **{f"{op}.{arg}": "0.9.0" for op, args in (("reminder_create", ("url", "tags", "location_latitude", "location_longitude",
                                                      "location_title", "location_radius_meters", "location_proximity")),
@@ -108,13 +111,14 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
     # Notes
     "note_folders": {},
     "notes_list": {"folder": ("str", False, 200), "query": ("str", False, 200), "search_body": ("bool", False, 0), "limit": ("int", False, 100)},
-    "note_read": {"id": ("str", True, 500), "max_chars": ("int", False, 100000)},
-    "note_create": {"title": ("str", True, 500), "body": ("str", False, 100000), "folder": ("str", False, 200)},
+    "note_read": {"id": ("str", True, 500), "max_chars": ("int", False, 100000), "format": ("str", False, 8)},
+    "note_create": {"title": ("str", True, 500), "body": ("str", False, 100000), "folder": ("str", False, 200), "format": ("str", False, 8)},
     "note_delete": {"id": ("str", True, 500), "title": ("str", True, 500)},
     "note_folder_create": {"name": ("str", True, 200), "account": ("str", False, 200), "parent_id": ("str", False, 500)},
     "note_move": {"id": ("str", True, 500), "title": ("str", True, 500), "folder_id": ("str", False, 500), "folder": ("str", False, 200)},
     "note_update": {"id": ("str", True, 500), "title": ("str", True, 500), "expected_hash": ("str", True, 8), "text": ("str", True, 100000),
-                    "mode": ("str", True, 7)},
+                    "mode": ("str", True, 7), "format": ("str", False, 8)},
+    "note_checklist_restore": {"id": ("str", True, 500), "title": ("str", True, 500)},
     # iCloud Drive (paths are relative to the Drive; see ops/drive.py)
     "drive_list": {"path": ("str", False, 1000), "include_hidden": ("bool", False, 0), "limit": ("int", False, 1000)},
     "drive_search": {"query": ("str", True, 200), "path": ("str", False, 1000), "limit": ("int", False, 200)},

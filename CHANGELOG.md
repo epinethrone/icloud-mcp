@@ -5,6 +5,26 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Mac helper 0.9.3: notes have real checklists.** In Markdown mode, checklist lines (`- [ ]` / `- [x]`) now become
+  real Notes checklist items instead of being refused, a Markdown read returns their states, and an update that only
+  ticks or unticks items changes nothing else in the note. Checklist state lives in Notes' private data model, not in
+  the note body, so the helper gains a second small program, `bin/notes-bridge` (built by the installer from `notes/`,
+  like the Reminders program), which reads and writes that state through the private NotesShared framework, signed
+  with the application-groups entitlement for the Notes store. The Markdown `content_hash` covers the checklist state
+  as well as the stored HTML, so a ticked item is a change like any other; plain mode now refuses a note that contains
+  a checklist, as it already refused tables, because plain text cannot carry one. A rewrite (a text change, or an
+  append) has its checklist items put back by the bridge, and if that fails the old body is restored and the change
+  reported as not made. The write self-test gained a checklist round trip.
+
+- **Mac helper 0.9.2: notes take Markdown.** `notes_create_note`, `notes_append_to_note` and `notes_update_note` take
+  `format` (`"plain"` by default, unchanged, or `"markdown"`): headings, bulleted and numbered lists, tables, bold,
+  italic, strikethrough, code and links become real Notes formatting, and `notes_read_note` with `format="markdown"`
+  returns the note as Markdown, without the title line. Checklists are refused: Notes stores them in its private data
+  model, not in the note body, and nine HTML markups tried on the Mac all came back as plain lists or text, so no markup
+  can create one. In markdown mode the `content_hash` is over the stored HTML, and a note with a table can be rewritten
+  because the table round-trips through Markdown; plain mode still refuses tables. Raw HTML in Markdown input is
+  escaped, never passed through.
+
 - **Mac helper 0.9.0: reminders can carry a link, tags and a location.** `reminder_create` and `reminder_update` take
   `url` (an http(s) link shown on the reminder; `""` clears it on update), `tags` (single words, stored as #hashtags in
   the notes, which the Reminders app indexes) and a location alarm (`location_latitude` and `location_longitude`,
