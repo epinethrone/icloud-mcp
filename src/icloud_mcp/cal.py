@@ -2116,13 +2116,22 @@ class CalendarService:
 
     @_reconnecting
     def delete_event(self, uid: str, calendar: str | None = None, *, occurrence_start: str | None = None,
-                     timezone_name: str | None = None) -> dict[str, Any]:
+                     timezone_name: str | None = None, confirm_token: str | None = None) -> dict[str, Any]:
         with self._principal() as p:
             cal, obj = self._find(p, uid, calendar)
             parsed = icalendar.Calendar.from_ical(obj.data)
             if occurrence_start is not None:
                 master = self._master(parsed)
                 rid, override = self._occurrence_id(parsed, occurrence_start, get_tz(timezone_name or self.s.default_timezone))
+                summary = str(master.get("summary") or "")
+                if confirm_token is None:      # two-step delete: preview first, token bound to this occurrence
+                    return {"deleted": False,
+                            "event": {"uid": uid, "summary": summary, "calendar": self._cal_name(cal),
+                                      "occurrence_only": True, "occurrence_start": occurrence_start},
+                            "confirm_token": make_confirm_token("event", uid, summary, occurrence_start),
+                            "note": "Cancelling this occurrence cannot be undone. Show the owner the event and call again with this confirm_token only on their yes."}
+                if (why := confirm_problem(confirm_token, "event", uid, summary, occurrence_start)):
+                    raise CalendarError(why)
                 held = self._refuse_invites(existing=self._guests(parsed, override if override is not None else master))
                 if override is not None:
                     parsed.subcomponents.remove(override)
@@ -2136,8 +2145,15 @@ class CalendarService:
                         "summary": str(master.get("summary") or ""), "calendar": self._cal_name(cal),
                         "note": "Only this occurrence was cancelled; the rest of the series is unchanged."}
             master = self._master(parsed)
-            held = self._refuse_invites(existing=self._guests(parsed, master))
             summary = str(master.get("summary") or "")
+            if confirm_token is None:          # two-step delete: preview first, token bound to the event as read
+                return {"deleted": False,
+                        "event": {"uid": uid, "summary": summary, "calendar": self._cal_name(cal)},
+                        "confirm_token": make_confirm_token("event", uid, summary, ""),
+                        "note": "Deleting this event cannot be undone. Show the owner the event and call again with this confirm_token only on their yes."}
+            if (why := confirm_problem(confirm_token, "event", uid, summary, "")):
+                raise CalendarError(why)
+            held = self._refuse_invites(existing=self._guests(parsed, master))
             if held and self._hold:
                 return {**self._queue("delete", cal=cal, ics=obj.data, uid=uid, ev=master, obj=obj), "deleted": False}
             self._tl.mutated = True

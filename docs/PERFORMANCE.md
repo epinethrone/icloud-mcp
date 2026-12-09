@@ -409,4 +409,7 @@ tools a task needs. `LIST_BUDGET` in `tests/test_tool_surface.py` moved from 80,
 attachment tools (`notes_list_attachments`, `notes_get_attachment`), to 200,000 when notes gained nine
 more with helper 0.9.6 (attaching a file, pinning, tags, smart folders and section edits), to 208,000 when reminders gained sections and
 subtasks (five new tools, helper 0.9.7), and to 227,000 when reminders gained the extras (flagged and Urgent states,
-pinned and Groceries lists, smart lists, templates and attachments: fourteen new tools, helper 0.9.8).
+pinned and Groceries lists, smart lists, templates and attachments: fourteen new tools, helper 0.9.8), and to 232,000
+when the five single-item permanent deletes (one reminder, one smart list, one template, one contact, one
+calendar event) each gained a confirm_token parameter and the longer two-step descriptions that go with it
+(helper 0.9.10 for the reminder preview). The parameter-schema budget moved from 56,000 to 57,000 for the same change.
