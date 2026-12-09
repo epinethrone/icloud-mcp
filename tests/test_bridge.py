@@ -60,7 +60,7 @@ def test_the_real_operation_table_is_exactly_the_reminders_notes_and_drive_opera
                                        "reminder_set_flagged", "reminder_set_urgent", "reminder_list_set_pinned", "reminder_list_set_groceries",
                                        "reminder_smart_lists", "reminder_smart_list_create", "reminder_smart_list_delete", "reminder_templates",
                                        "reminder_template_create", "reminder_template_apply", "reminder_template_delete", "reminder_attachments",
-                                       "reminder_attachment_add_image",
+                                       "reminder_attachment_add_image", "reminder_attachment_add_file",
                                    "note_folders", "notes_list", "note_read", "note_create", "note_delete",
                                    "note_folder_create", "note_move", "note_update", "note_checklist_restore",
                                    "note_attachments", "note_attachment_data", "note_attachment_add",

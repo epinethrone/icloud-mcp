@@ -2346,7 +2346,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 ) -> dict[str, Any]:
                     """List the attachments saved on one reminder (images and files the owner added in the app), live on the Mac.
 
-                    Use when: the owner asks what is attached to a reminder, or before reporting that a reminder carries a photo or a document. Not for adding one (use reminders_create_image_attachment; only images can be added) or for a note's attachments (use notes_list_attachments).
+                    Use when: the owner asks what is attached to a reminder, or before reporting that a reminder carries a photo or a document. Not for adding one (use reminders_create_image_attachment for an image, reminders_create_file_attachment for any other file) or for a note's attachments (use notes_list_attachments).
                     Parameters: id from reminders_list_reminders.
                     Behavior: read-only; attachment records live in Reminders' private store, which the helper reads directly; needs Mac helper 0.9.7 or newer. Attachment bytes are not returned, only name, type and kind.
                     Returns: {notice, id, attachments: [{filename, type, kind}]}. Errors: reminder not found, the store unreadable, or the Mac helper being offline: tell the user instead of retrying."""
@@ -2362,11 +2362,26 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 ) -> dict[str, Any]:
                     """Attach one image to a reminder, on the owner's Mac; it syncs to their devices and shows on the reminder in the app.
 
-                    Use when: the owner wants a photo or scan kept with a reminder. Not for other file types: this tool adds images (the URL attachment is what the url field already uses); refuse a PDF or other file plainly instead of storing something the app cannot show. Not for a note (use the note tools).
+                    Use when: the owner wants a photo or scan kept with a reminder. Not for other file types: use reminders_create_file_attachment for a PDF or any other file; this tool is for images, whose dimensions it reads and stores. Not for a note (use the note tools).
                     Parameters: id from reminders_list_reminders. image_base64 is validated on the Mac: it must decode to a real image (its dimensions are read from the image itself and stored with it).
                     Behavior: not idempotent: every call adds another copy of the image. Goes through the private ReminderKit bridge; needs Mac helper 0.9.7 or newer.
                     Returns: {attached: {id, filename, width, height, bytes}}. Errors: reminder not found, the data not an image or over 5 MB, or the Mac helper being offline: tell the user instead of retrying."""
                     return {"attached": bridge.call("reminder_attachment_add_image", _given(id=id, filename=filename, image_base64=image_base64))}
+
+                @tool(annotations=_WRITE)
+                @_guard(lane="mac")
+                def reminders_create_file_attachment(
+                    id: Annotated[str, _d("Reminder id from reminders_list_reminders.")],
+                    file_base64: Annotated[str, _d("The file's bytes, base64-encoded; at most 5 MB before encoding.")],
+                    filename: Annotated[str, _d("File name to store it under, with its extension (for example report.pdf); Reminders types the file from the extension.")],
+                ) -> dict[str, Any]:
+                    """Attach one file (a PDF, a text file, an archive, any non-image file) to a reminder, on the owner's Mac; it syncs to their devices and shows on the reminder in the app.
+
+                    Use when: the owner wants a document or other file kept with a reminder. Not for images: use reminders_create_image_attachment, which stores the picture's dimensions and shows it as a photo; a picture sent here is stored as a plain file instead. Not for a note (use the note tools).
+                    Parameters: id from reminders_list_reminders. filename must carry the file's extension (report.pdf, notes.txt, backup.zip): the attachment is typed from it, and a name without one is refused.
+                    Behavior: not idempotent: every call adds another copy of the file. Goes through the private ReminderKit bridge; needs Mac helper 0.9.7 or newer.
+                    Returns: {attached: {id, filename, bytes}}. Errors: reminder not found, the file over 5 MB, the name without an extension, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"attached": bridge.call("reminder_attachment_add_file", _given(id=id, filename=filename, file_base64=file_base64))}
 
                 # On by default, unlike permanent mail deletion: a reminder is a single line that is easily recreated.
                 @tool(annotations=_DESTRUCTIVE)

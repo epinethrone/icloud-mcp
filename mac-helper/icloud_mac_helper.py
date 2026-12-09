@@ -77,6 +77,8 @@ OPS = {
     "reminder_attachments": {"id": ("str", True, 500)},
     "reminder_attachment_add_image": {"id": ("str", True, 500), "filename": ("str", False, 200),
                                       "image_base64": ("str", True, 7000000)},
+    "reminder_attachment_add_file": {"id": ("str", True, 500), "filename": ("str", True, 200),
+                                     "file_base64": ("str", True, 7000000)},
     "reminder_subtask_create": {"id": ("str", True, 500), "title": ("str", True, 500), "notes": ("str", False, 20000),
                                 "due": ("iso", False, 40), "priority": ("int", False, 9)},
     "reminder_update": {"id": ("str", True, 500), "title": ("str", False, 500), "notes": ("str", False, 20000), "due": ("iso", False, 40),
@@ -184,7 +186,7 @@ EVENTKIT_OPS = frozenset({"reminder_lists", "reminders_list", "reminder_create",
                           "reminder_set_flagged", "reminder_set_urgent", "reminder_list_set_pinned", "reminder_list_set_groceries",
                           "reminder_smart_lists", "reminder_smart_list_create", "reminder_smart_list_delete", "reminder_templates",
                           "reminder_template_create", "reminder_template_apply", "reminder_template_delete", "reminder_attachments",
-                          "reminder_attachment_add_image"})
+                          "reminder_attachment_add_image", "reminder_attachment_add_file"})
 REMINDERS_GRANT = 'Full Access to Reminders for "iCloud Mac Helper (Reminders)" (System Settings > Privacy & Security > Reminders)'
 OP_FILES = {
     "note_folders": "note_folders.js", "notes_list": "notes_list.js", "note_read": "note_read.js", "note_create": "note_create.js",
@@ -902,8 +904,8 @@ def selftest_write():
             ok, r2, e = run_op("reminder_list_delete", {"list_id": lid2, "name": stamp + " sections list", "delete_reminders": True}, 120)
             step("reminder_list_delete (sections cleanup)", ok, None if ok else e)
 
-    # 0.9.7: flagged and Urgent states, a pinned Groceries list, a smart list, a template and an image attachment,
-    # all in scratch lists that are deleted afterwards
+    # 0.9.7: flagged and Urgent states, a pinned Groceries list, a smart list, a template, an image attachment and
+    # file attachments, all in scratch lists that are deleted afterwards
     lid3 = smart_id = template_id = applied_id = None
     try:
         ok, lst, e = run_op("reminder_list_create", {"name": stamp + " extras list"}, 120)
@@ -924,6 +926,18 @@ def selftest_write():
                     ok, r2, e = run_op("reminder_attachments", {"id": rid3}, 120)
                     step("reminder_attachments reads it back",
                          ok and any(a.get("filename") == "selftest.png" for a in r2.get("attachments", [])), None if ok else e)
+                pdf = ("JVBERi0xLjQKMSAwIG9iajw8L1R5cGUvQ2F0YWxvZy9QYWdlcyAyIDAgUj4+ZW5kb2JqCjIgMCBvYmo8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PmVuZG9iagozIDAgb2JqPDwvVHlwZS9QYWdlL1BhcmVudCAyIDAgUi9NZWRpYUJveFswIDAgMjAwIDIwMF0+PmVuZG9iagp0cmFpbGVyPDwvUm9vdCAxIDAgUj4+CiUlRU9GCg==")
+                ok, r2, e = run_op("reminder_attachment_add_file", {"id": rid3, "filename": "selftest.pdf", "file_base64": pdf}, 120)
+                if step("reminder_attachment_add_file (pdf)", ok and r2.get("filename") == "selftest.pdf", None if ok else e):
+                    ok, r2, e = run_op("reminder_attachments", {"id": rid3}, 120)
+                    step("reminder_attachments reads the pdf back as a file",
+                         ok and any(a.get("filename") == "selftest.pdf" and a.get("kind") == "file" for a in r2.get("attachments", [])), None if ok else e)
+                txt = "YSBzZWxmdGVzdCBmaWxlIGF0dGFjaG1lbnQsIHBsYWluIHRleHQK"
+                ok, r2, e = run_op("reminder_attachment_add_file", {"id": rid3, "filename": "selftest.txt", "file_base64": txt}, 120)
+                if step("reminder_attachment_add_file (txt)", ok and r2.get("filename") == "selftest.txt", None if ok else e):
+                    ok, r2, e = run_op("reminder_attachments", {"id": rid3}, 120)
+                    step("reminder_attachments reads the txt back as a file",
+                         ok and any(a.get("filename") == "selftest.txt" and a.get("kind") == "file" for a in r2.get("attachments", [])), None if ok else e)
             ok, r2, e = run_op("reminder_list_set_pinned", {"list_id": lid3, "pinned": True}, 120)
             if step("reminder_list_set_pinned", ok and r2.get("pinned") is True, None if ok else e):
                 ok, lists, e = run_op("reminder_lists", {}, 120)

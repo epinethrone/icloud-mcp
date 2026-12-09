@@ -146,7 +146,7 @@ _TOOL_MAP: list[tuple[str, list[str]]] = [
                    "reminders_update_list_pinned / reminders_update_list_groceries",
                    "reminders_list_smart_lists / reminders_create_smart_list / reminders_delete_smart_list",
                    "reminders_list_templates / reminders_create_template / reminders_create_list_from_template / reminders_delete_template",
-                   "reminders_list_attachments / reminders_create_image_attachment",
+                   "reminders_list_attachments / reminders_create_image_attachment / reminders_create_file_attachment",
                    "reminders_create_list / reminders_update_list / reminders_delete_list"]),
     ("Notes", ["notes_list_notes, then notes_read_note", "notes_create_note",
                "notes_append_to_note / notes_update_note / notes_update_note_section",

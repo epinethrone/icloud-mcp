@@ -6,15 +6,16 @@ Update the Mac helper before the server whenever its version changes.
 ## Unreleased
 
 - **Mac helper 0.9.8: the rest of Reminders — flagged and Urgent reminders, pinned and Groceries lists, smart
-  lists, templates and image attachments.** New tools `reminders_update_flagged` and `reminders_update_urgent`
+  lists, templates and attachments.** New tools `reminders_update_flagged` and `reminders_update_urgent`
   (the flag and the macOS 26 Urgent state; `reminders_list_reminders` now shows both), `reminders_update_list_pinned`
   and `reminders_update_list_groceries` (a Groceries list files new items under category sections by itself;
   `reminders_list_lists` now shows `pinned`, `groceries` and `grocery_locale`), `reminders_list_smart_lists`,
   `reminders_create_smart_list` (tag, priority and flagged filters, all/any) and `reminders_delete_smart_list`,
   `reminders_list_templates`, `reminders_create_template`, `reminders_create_list_from_template` and
-  `reminders_delete_template`, and `reminders_list_attachments` plus `reminders_create_image_attachment`
-  (images only: the add tool takes images; other files are refused rather than stored in a form the app
-  cannot show, while the read side also lists the file and audio attachments the app itself holds). None of this exists in EventKit, so the writes
+  `reminders_delete_template`, and `reminders_list_attachments` plus `reminders_create_image_attachment` and
+  `reminders_create_file_attachment` (an image is stored with its dimensions and shows as a photo; any other
+  file — a PDF, a text file, an archive — is stored as a file attachment, typed from its name's extension,
+  and the read side lists image, file and audio attachments alike). None of this exists in EventKit, so the writes
   go through the same private ReminderKit bridge as sections (the flagged, urgent-alarm, grocery and attachment
   change-item contexts of a save request; account-level change items for smart lists and templates), guarded so
   an unavailable private API fails the call instead of half-applying it. The state ReminderKit has no fetch for

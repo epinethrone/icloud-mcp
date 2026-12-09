@@ -96,6 +96,10 @@ def test_attachments_list_and_add_image(s):
                     {"id": "R1", "filename": "receipt.png", "width": 10, "height": 10, "bytes": 5})
     assert seen == [("reminder_attachment_add_image", {"id": "R1", "filename": "receipt.png", "image_base64": "aGVsbG8="})]
     assert out["attached"]["width"] == 10
+    out, seen = run(s, "reminders_create_file_attachment", {"id": "R1", "file_base64": "aGVsbG8=", "filename": "report.pdf"},
+                    {"id": "R1", "filename": "report.pdf", "bytes": 5})
+    assert seen == [("reminder_attachment_add_file", {"id": "R1", "filename": "report.pdf", "file_base64": "aGVsbG8="})]
+    assert out["attached"]["filename"] == "report.pdf"
 
 
 def test_the_new_ops_are_in_both_ops_tables():
@@ -103,6 +107,6 @@ def test_the_new_ops_are_in_both_ops_tables():
     for op in ("reminder_set_flagged", "reminder_set_urgent", "reminder_list_set_pinned", "reminder_list_set_groceries",
                "reminder_smart_lists", "reminder_smart_list_create", "reminder_smart_list_delete", "reminder_templates",
                "reminder_template_create", "reminder_template_apply", "reminder_template_delete", "reminder_attachments",
-               "reminder_attachment_add_image"):
+               "reminder_attachment_add_image", "reminder_attachment_add_file"):
         assert op in bridge_mod.OPS
         assert bridge_mod.OP_MIN_HELPER[op] == "0.9.7"

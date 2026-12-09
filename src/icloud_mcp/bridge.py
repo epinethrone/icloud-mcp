@@ -66,12 +66,12 @@ OP_MIN_HELPER: dict[str, str] = {
     **{op: "0.9.6" for op in ("note_meta", "note_set_pinned", "note_tag_add", "note_tag_remove",
                               "note_tags", "notes_by_tag", "note_smart_folders", "note_smart_folder_create")},
     **{f"note_update.{arg}": "0.9.6" for arg in ("heading", "section_action")},
-    # 0.9.8: flagged and Urgent reminders, pinned and Groceries lists, smart lists, templates, image attachments
+    # 0.9.8: flagged and Urgent reminders, pinned and Groceries lists, smart lists, templates, image and file attachments
     **{op: "0.9.8" for op in ("reminder_set_flagged", "reminder_set_urgent", "reminder_list_set_pinned",
                               "reminder_list_set_groceries", "reminder_smart_lists", "reminder_smart_list_create",
                               "reminder_smart_list_delete", "reminder_templates", "reminder_template_create",
                               "reminder_template_apply", "reminder_template_delete", "reminder_attachments",
-                              "reminder_attachment_add_image")},
+                              "reminder_attachment_add_image", "reminder_attachment_add_file")},
     # 0.9.0: URL, tags and location alarms on reminders
     **{f"{op}.{arg}": "0.9.0" for op, args in (("reminder_create", ("url", "tags", "location_latitude", "location_longitude",
                                                      "location_title", "location_radius_meters", "location_proximity")),
@@ -130,6 +130,8 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
     "reminder_attachments": {"id": ("str", True, 500)},
     "reminder_attachment_add_image": {"id": ("str", True, 500), "filename": ("str", False, 200),
                                       "image_base64": ("str", True, 7000000)},
+    "reminder_attachment_add_file": {"id": ("str", True, 500), "filename": ("str", True, 200),
+                                     "file_base64": ("str", True, 7000000)},
     "reminder_subtask_create": {"id": ("str", True, 500), "title": ("str", True, 500), "notes": ("str", False, 20000),
                                 "due": ("iso", False, 40), "priority": ("int", False, 9)},
     "reminder_update": {"id": ("str", True, 500), "title": ("str", False, 500), "notes": ("str", False, 20000), "due": ("iso", False, 40),

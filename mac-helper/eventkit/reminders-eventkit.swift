@@ -595,7 +595,7 @@ func writeSectionMembership(remStoreObj: NSObject, remList: NSObject, reminderUU
     return remSave(saveReq, &err)
 }
 
-// MARK: - Extras: flagged, urgent, pinned and groceries lists, smart lists, templates, image attachments
+// MARK: - Extras: flagged, urgent, pinned and groceries lists, smart lists, templates, image and file attachments
 //
 // Everything in this section is a Reminders.app feature EventKit does not expose (the same negative control as
 // sections: steipete's remindctl documents that public EventKit cannot do any of it). Writes go through the
@@ -1770,6 +1770,66 @@ case "reminder_attachment_add_image":
     }
     printJSON(["id": bareId(r.calendarItemIdentifier), "filename": safeName, "width": width, "height": height, "bytes": data.count])
 
+case "reminder_attachment_add_file":
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    guard let b64 = args["file_base64"] as? String, let data = Data(base64Encoded: b64), !data.isEmpty else { fail("file_base64 must be the base64 of a file") }
+    guard data.count <= 5 * 1024 * 1024 else { fail("the file is over 5 MB") }
+    guard let filename = (args["filename"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) else { fail("filename is required") }
+    let safeName = filename.replacingOccurrences(of: "/", with: "_")
+    // The name must carry its extension: ReminderKit types the attachment from the staged file's name
+    // (verified against the real store on 2026-12-09: a .pdf is stored as com.adobe.pdf, a .txt as
+    // public.plain-text, a .zip as public.zip-archive), so an extensionless name would store the file
+    // untyped rather than as the document it is.
+    guard (safeName as NSString).pathExtension != "" else { fail("the file name needs its extension (for example report.pdf), so Reminders can type the file") }
+    // Staged under exactly the requested name, inside a private subdirectory, for the same reason as
+    // the image add: the store keeps the source file's name as the attachment's filename.
+    let stageDir = FileManager.default.temporaryDirectory.appendingPathComponent("icloud-reminder-file-\(UUID().uuidString)")
+    let tmp = stageDir.appendingPathComponent(safeName)
+    defer { try? FileManager.default.removeItem(at: stageDir) }
+    do {
+        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        try data.write(to: tmp)
+    } catch { fail("the file could not be staged on this Mac") }
+    let r = findReminder(id: id)
+    // The attachments the reminder already has, so the save below can be confirmed against the store.
+    let attachmentsBefore = storeAttachments(reminderUUID: bareId(r.calendarItemIdentifier))
+    guard let (saveReq, change, _) = reminderChange(r),
+          let context = change.perform(NSSelectorFromString("attachmentContext"))?.takeUnretainedValue() as? NSObject else {
+        fail("file attachments are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    let sel = NSSelectorFromString("addFileAttachmentWithURL:error:")
+    guard context.responds(to: sel), let method = class_getInstanceMethod(type(of: context), sel) else {
+        fail("file attachments are not available on this Mac")
+    }
+    // The runtime's own type encoding for this call is @32@0:8@16^@24: it returns the REMFileAttachment
+    // it created and reports failure through the error out-parameter. Verified live on 2026-12-09: a
+    // PDF, a text file and a zip each landed as a REMCDFileAttachment row (filename kept, typed from the
+    // extension) with the bytes in the account's Files folder, and read back from a fresh process.
+    typealias AddFile = @convention(c) (AnyObject, Selector, AnyObject, UnsafeMutablePointer<NSError?>) -> AnyObject?
+    var addErr: NSError?
+    guard unsafeBitCast(method_getImplementation(method), to: AddFile.self)(context, sel, tmp as NSURL, &addErr) != nil else {
+        fail("could not add the file: \(addErr?.localizedDescription ?? "ReminderKit refused it")")
+    }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not save the attachment: \(saveErr?.localizedDescription ?? "the save failed")") }
+    // Confirm the save in the store before reporting success, exactly like the image add: the new
+    // attachment must appear in the store read within a short wait for the store to settle. When the
+    // store could not be read beforehand the check cannot run and the save stands as reported.
+    if let before = attachmentsBefore {
+        let beforeNames = before.map { $0["filename"] as? String ?? "" }
+        var confirmed = false
+        for _ in 0..<10 where !confirmed {
+            if let now = storeAttachments(reminderUUID: bareId(r.calendarItemIdentifier)), now.count > before.count {
+                let nowNames = now.map { $0["filename"] as? String ?? "" }
+                confirmed = nowNames.contains { !beforeNames.contains($0) }
+                    || nowNames.filter { $0 == safeName }.count > beforeNames.filter { $0 == safeName }.count
+            }
+            if !confirmed { Thread.sleep(forTimeInterval: 0.2) }
+        }
+        guard confirmed else { fail("the attachment save reported success but the attachment could not be found in Reminders' store afterwards") }
+    }
+    printJSON(["id": bareId(r.calendarItemIdentifier), "filename": safeName, "bytes": data.count])
 
 case "reminder_url_attachment":
     // Diagnostic only (not exposed by the server): reads the REMURLAttachment directly, so a test can tell the
