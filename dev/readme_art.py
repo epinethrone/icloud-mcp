@@ -54,9 +54,9 @@ def hero(t: dict) -> str:
 {logo(572, 64, 136)}
 <text x="640" y="296" text-anchor="middle" font-size="30" font-weight="600" fill="{t['soft']}" letter-spacing="0.5">iCloud MCP</text>
 <text x="640" y="392" text-anchor="middle" font-size="84" font-weight="700" fill="{t['ink']}" letter-spacing="-2.5">Your iCloud. <tspan fill="url(#word)">In your AI.</tspan></text>
-<text x="640" y="456" text-anchor="middle" font-size="27" fill="{t['soft']}">Mail, Calendar, Contacts, Reminders, Notes, Drive, Maps, Messages and Health.</text>
+<text x="640" y="456" text-anchor="middle" font-size="27" fill="{t['soft']}">Mail, Calendar, Contacts, Reminders, Notes, Drive, Maps, Messages, Health and Photos.</text>
 <text x="640" y="494" text-anchor="middle" font-size="27" fill="{t['soft']}">For Claude, Codex, ChatGPT or any MCP client. It asks before anything leaves.</text>
-<text x="640" y="556" text-anchor="middle" font-size="19" fill="{t['faint']}" letter-spacing="1.5">92 TOOLS  ·  ONE CONNECTOR  ·  RUNS ON YOUR OWN MACHINE</text>
+<text x="640" y="556" text-anchor="middle" font-size="19" fill="{t['faint']}" letter-spacing="1.5">126 TOOLS  ·  ONE CONNECTOR  ·  RUNS ON YOUR OWN MACHINE</text>
 """)
 
 
@@ -80,6 +80,7 @@ def glyph(kind: str, cx: float, cy: float, stroke: str) -> str:
         "maps": f'<g {s}><path d="M12 21s-6.5-5.4-6.5-10.4A6.5 6.5 0 0 1 12 4a6.5 6.5 0 0 1 6.5 6.6C18.5 15.6 12 21 12 21Z"/><circle cx="12" cy="10.5" r="2.3"/></g>',
         "messages": f'<g {s}><path d="M21 12a8 8 0 0 1-8 8H4l2.3-2.9A8 8 0 1 1 21 12Z"/></g>',
         "health": f'<g {s}><path d="M12 20.5S3.5 15.4 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.8-8.5 10.9-8.5 10.9Z"/></g>',
+        "photos": f'<g {s}><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m5 19 5.2-5.2a1.8 1.8 0 0 1 2.6 0L19 20"/></g>',
         "shortcuts": f'<g {s}><rect x="3" y="3" width="13" height="13" rx="3.5"/><path d="M8 21h10a3 3 0 0 0 3-3V8"/></g>',
     }[kind]
 
@@ -89,12 +90,13 @@ APPS = [
     ("mail", "Mail", 25, "#e8f1fe", "#0066cc", ["Search every folder, read whole", "threads, reply and file away."]),
     ("calendar", "Calendar", 12, "#fdecec", "#d70015", ["Find free time, plan, move", "and answer invitations."]),
     ("contacts", "Contacts", 11, "#e9f9ee", "#1a7f37", ["Find anyone, even misspelled.", "Addresses, phones, emails."]),
-    ("reminders", "Reminders", 10, "#fff4e0", "#b25000", ["Repeating, with alerts,", "live through EventKit."]),
-    ("notes", "Notes", 9, "#fdf6d8", "#8a6d00", ["Read, edit and organise", "into folders."]),
+    ("reminders", "Reminders", 29, "#fff4e0", "#b25000", ["Repeating, with alerts, sections,", "subtasks, smart lists and templates."]),
+    ("notes", "Notes", 20, "#fdf6d8", "#8a6d00", ["Read, edit and organise", "into folders, attachments included."]),
     ("drive", "iCloud Drive", 10, "#e6f4ff", "#0057b8", ["Search inside documents,", "send, write and tidy files."]),
     ("maps", "Maps", 2, "#ece9ff", "#5e2b97", ["Travel times by bike, car,", "foot or transit. Find places."]),
-    ("messages", "Messages", 4, "#e7fbef", "#0a7d3b", ["Read and search your chats.", "Sending waits for your OK."]),
+    ("messages", "Messages", 3, "#e7fbef", "#0a7d3b", ["Read and search your chats.", "Sending is a fourth, opt-in tool."]),
     ("health", "Health", 4, "#ffeef3", "#c21847", ["Sleep, steps and heart rate", "per day, from your iPhone."]),
+    ("photos", "Photos", 4, "#f0eafd", "#6c3483", ["Search by date, place or file name,", "read-only, off until you turn it on."]),
     ("shortcuts", "Shortcuts", 2, "#f0eafd", "#7d3cff", ["Run only the shortcuts", "you allow, listed twice."]),
 ]
 
@@ -121,10 +123,11 @@ def apps(t: dict) -> str:
   <text x="{x + 32}" y="{y + 224}" font-size="20" fill="{t['soft']}">{lines[1]}</text>
   {f'<text x="{x + 32}" y="{y + 254}" font-size="14" font-weight="600" fill="{t["faint"]}" letter-spacing="1.2">WITH THE MAC HELPER</text>' if mac else ''}
 </g>""")
-    return svg(w, h, "Ten apps, one connector: Mail 25 tools, Calendar 12, Contacts 11, Reminders 10, Notes 9, iCloud Drive 10, "
-                     "Maps 2, Messages 4, Health 4, Shortcuts 2.", f"""
+    word = {10: "Ten", 11: "Eleven", 12: "Twelve"}[len(APPS)]
+    summary = ", ".join([f"{APPS[0][1]} {APPS[0][2]} tools"] + [f"{a[1]} {a[2]}" for a in APPS[1:]])
+    return svg(w, h, f"{word} apps, one connector: {summary}.", f"""
 <rect width="{w}" height="{h}" rx="36" fill="{t['bg']}"/>
-<text x="640" y="72" text-anchor="middle" font-size="46" font-weight="700" fill="{t['ink']}" letter-spacing="-1.2">Ten apps. One connector.</text>
+<text x="640" y="72" text-anchor="middle" font-size="46" font-weight="700" fill="{t['ink']}" letter-spacing="-1.2">{word} apps. One connector.</text>
 <text x="640" y="108" text-anchor="middle" font-size="21" fill="{t['soft']}">Plus a health check that tests every service in one call.</text>
 {''.join(tiles)}
 """)
@@ -150,7 +153,7 @@ def how(t: dict) -> str:
     w, h = 1280, 520
     return svg(w, h, "How it works: your AI (Claude, Codex, ChatGPT or any MCP client) connects to your server over OAuth and MCP, or starts it locally; the server talks to iCloud Mail, Calendar and "
                      "Contacts; an optional Mac helper connects out to the server for Reminders, Notes, iCloud Drive, Maps, "
-                     "Messages and Health; an optional menu bar app controls the server through a private admin port.", f"""
+                     "Messages, Health and Photos; an optional menu bar app controls the server through a private admin port.", f"""
 <defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
   <path d="M0 0 L10 5 L0 10 z" fill="{t['faint']}"/></marker></defs>
 <rect width="{w}" height="{h}" rx="36" fill="{t['bg']}"/>

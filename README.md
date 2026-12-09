@@ -35,7 +35,7 @@ It runs on your own machine, keeps your password there, and asks before anything
 
 <div align="center">
 
-## Ten apps. One connector.
+## Eleven apps. One connector.
 
 Plus a health check that tests every service in one call.
 
@@ -59,7 +59,7 @@ Plus a health check that tests every service in one call.
 </tr>
 <tr>
 <td width="33%" valign="top"><img src="assets/icons/shortcuts.svg" alt="" width="46"><br><b>Shortcuts</b> · 2 tools<br>Run only the shortcuts you allow, listed twice.<br><sub>WITH THE MAC HELPER</sub></td>
-<td width="33%"></td>
+<td width="33%" valign="top"><img src="assets/icons/photos.svg" alt="" width="46"><br><b>Photos</b> · 4 tools<br>Search by date, place or file name. Read-only, off until you turn it on — keywords match file names, not people's names.<br><sub>WITH THE MAC HELPER</sub></td>
 <td width="33%"></td>
 </tr>
 </table>
