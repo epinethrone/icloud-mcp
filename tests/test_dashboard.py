@@ -78,6 +78,7 @@ async def test_everything_needs_a_session(web):
         assert r.status_code == 303
 
 
+
 async def test_password_sign_in_sets_a_strict_cookie_and_wrong_passwords_lock_out(web):
     app, mcp, provider, _ = web()
     async with client(app) as c:
@@ -93,7 +94,7 @@ async def test_password_sign_in_sets_a_strict_cookie_and_wrong_passwords_lock_ou
     token = cookie.split(";")[0].split("=", 1)[1]
     assert token not in json.dumps(stored)                      # only the hash is on disk
     for _ in range(9):
-        provider.record_failure()
+        provider.record_failure("127.0.0.1")           # the address this harness presents as; the wrong attempt above was the tenth for it, so its attempts share the empty source; the wrong attempt above was the tenth
     async with client(app) as c:
         r = await c.post("/dashboard/signin", data={"password": PASSWORD}, headers=SAME)
         assert r.status_code == 429
@@ -206,6 +207,34 @@ async def test_passkey_registration_and_sign_in_through_the_pages(web):
     assert via == ["passkey “Desk key”"]
 
 
+def test_client_source_only_trusts_forwarded_headers_from_non_public_peers():
+    from starlette.requests import Request
+
+    from icloud_mcp.auth import client_source
+
+    def req(peer, headers=()):
+        scope = {"type": "http", "method": "POST", "path": "/", "client": (peer, 123),
+                 "headers": [(k.encode(), v.encode()) for k, v in headers]}
+        return Request(scope)
+
+    # privacy-ok: documentation-range and public DNS addresses, no one's address
+    assert client_source(req("127.0.0.1", [("cf-connecting-ip", "203.0.113.9")])) == "203.0.113.9"
+    assert client_source(req("172.16.0.3", [("x-forwarded-for", "203.0.113.9, 10.0.0.1")])) == "203.0.113.9"   # privacy-ok: generic private-range test value
+    assert client_source(req("1.1.1.1", [("cf-connecting-ip", "198.51.100.23")])) == "1.1.1.1"   # a public peer cannot spoof its source
+    assert client_source(req("100.64.0.1")) == "100.64.0.1"     # the shared (tailnet-style) range counts as non-public too
+
+
+async def test_a_lockout_from_another_address_does_not_lock_out_this_one(web):
+    app, mcp, provider, _ = web()
+    for _ in range(10):
+        provider.record_failure("198.51.100.23")       # privacy-ok: documentation-range test address
+    assert not provider.login_allowed("198.51.100.23")
+    assert provider.login_allowed("127.0.0.1")         # a stranger guessing locks only their own address out
+    async with client(app) as c:
+        r = await c.post("/dashboard/signin", data={"password": PASSWORD}, headers=SAME)
+        assert r.status_code == 303
+
+
 async def test_a_password_lockout_does_not_lock_out_the_passkey(web):
     pytest.importorskip("webauthn")
     app, mcp, provider, _ = web()
@@ -214,7 +243,7 @@ async def test_a_password_lockout_does_not_lock_out_the_passkey(web):
     opts = store.registration_options()
     store.register(opts["ticket"], dev.create(opts["publicKey"]), "Phone")
     for _ in range(10):
-        provider.record_failure()
+        provider.record_failure("127.0.0.1")           # the address this harness presents as
     async with client(app) as c:
         r = await c.post("/dashboard/signin", data={"password": PASSWORD}, headers=SAME)
         assert r.status_code == 429 and "or use your passkey" in r.text
@@ -304,7 +333,7 @@ async def test_junk_passkey_attempts_neither_lock_the_password_nor_fill_the_log(
         for _ in range(30):
             r = await c.post("/dashboard/passkey/verify", headers=SAME, json={"purpose": "signin", "ticket": "junk", "credential": {}})
             assert r.status_code == 401
-        assert provider.login_allowed()                                              # the password still works
+        assert provider.login_allowed("")                                            # the password still works
         assert (await c.post("/dashboard/signin", data={"password": PASSWORD}, headers=SAME)).status_code == 303
     assert len([e for e in d.audit.entries(limit=1000) if e["action"] == "signin.passkey" and not e["ok"]]) == 5
 
