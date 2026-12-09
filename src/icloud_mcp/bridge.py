@@ -61,6 +61,11 @@ OP_MIN_HELPER: dict[str, str] = {
     "note_checklist_restore": "0.9.3",
     # 0.9.4: listing and fetching a note's attachments, through the helper's notes bridge
     "note_attachments": "0.9.4", "note_attachment_data": "0.9.4", "note_attachment_add": "0.9.4",
+    # 0.9.6: a note's pin state and tags, notes by tag, and smart folders, through the notes bridge;
+    # section edits ride on note_update's new arguments
+    **{op: "0.9.6" for op in ("note_meta", "note_set_pinned", "note_tag_add", "note_tag_remove",
+                              "note_tags", "notes_by_tag", "note_smart_folders", "note_smart_folder_create")},
+    **{f"note_update.{arg}": "0.9.6" for arg in ("heading", "section_action")},
     # 0.9.0: URL, tags and location alarms on reminders
     **{f"{op}.{arg}": "0.9.0" for op, args in (("reminder_create", ("url", "tags", "location_latitude", "location_longitude",
                                                      "location_title", "location_radius_meters", "location_proximity")),
@@ -119,12 +124,21 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
     "note_folder_create": {"name": ("str", True, 200), "account": ("str", False, 200), "parent_id": ("str", False, 500)},
     "note_move": {"id": ("str", True, 500), "title": ("str", True, 500), "folder_id": ("str", False, 500), "folder": ("str", False, 200)},
     "note_update": {"id": ("str", True, 500), "title": ("str", True, 500), "expected_hash": ("str", True, 8), "text": ("str", True, 100000),
-                    "mode": ("str", True, 7), "format": ("str", False, 8)},
+                    "mode": ("str", True, 7), "format": ("str", False, 8), "heading": ("str", False, 200), "section_action": ("str", False, 7)},
     "note_checklist_restore": {"id": ("str", True, 500), "title": ("str", True, 500)},
     # Notes attachments: answered by the Mac helper's notes bridge itself (attachment bytes are not in a note's body)
     "note_attachments": {"id": ("str", True, 500)},
     "note_attachment_data": {"id": ("str", True, 500), "attachment_id": ("str", True, 100), "max_bytes": ("int", False, 7340032)},
     "note_attachment_add": {"id": ("str", True, 500), "uti": ("str", True, 200), "filename": ("str", True, 500), "content_base64": ("str", True, 10000000)},
+    # Notes pin, tags and smart folders: answered by the notes bridge itself, like the attachments
+    "note_meta": {"id": ("str", True, 500)},
+    "note_set_pinned": {"id": ("str", True, 500), "pinned": ("bool", True, 0)},
+    "note_tag_add": {"id": ("str", True, 500), "tag": ("str", True, 100)},
+    "note_tag_remove": {"id": ("str", True, 500), "tag": ("str", True, 100)},
+    "note_tags": {},
+    "notes_by_tag": {"tag": ("str", True, 100), "limit": ("int", False, 100)},
+    "note_smart_folders": {},
+    "note_smart_folder_create": {"name": ("str", True, 200), "tags": ("str", True, 500)},
     # iCloud Drive (paths are relative to the Drive; see ops/drive.py)
     "drive_list": {"path": ("str", False, 1000), "include_hidden": ("bool", False, 0), "limit": ("int", False, 1000)},
     "drive_search": {"query": ("str", True, 200), "path": ("str", False, 1000), "limit": ("int", False, 200)},
