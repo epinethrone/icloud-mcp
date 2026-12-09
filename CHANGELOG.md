@@ -5,6 +5,27 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Mac helper 0.9.6: notes gain pinning, tags, smart folders and section edits, and a file can be attached.**
+  Nine new tools. `notes_create_attachment` attaches a file (up to 7 MiB, its type taken from the filename or
+  passed as a UTI) through the notes bridge operation that already existed for the self-test. `notes_update_pin`
+  pins or unpins a note, and every `notes_read_note` now also returns `is_pinned` and `tags`, because neither is
+  in a note's body and the scripting interface cannot see them. Tags are Notes' hashtags: `notes_append_tag`
+  and `notes_delete_tag` add and remove one on a note (creating the tag when it is new), `notes_list_tags`
+  lists the library's tags, and `notes_list_notes_by_tag` lists the notes carrying one. A tag lives in a note's
+  text as a hashtag attachment in Notes' private data model, so the notes bridge gained operations for all of
+  this (`note_meta`, `note_set_pinned`, `note_tag_add`, `note_tag_remove`, `note_tags`, `notes_by_tag`), each
+  verified against Notes' own derived tag list before it is reported — including the two awkward cases the
+  live tests found: a hashtag Notes has marked for deletion (an unused tag on its way out) does not count as
+  the tag, and a body rewrite, whose HTML cannot carry a hashtag, leaves the tag's attachment behind, which
+  removal now also clears. `notes_list_smart_folders` lists smart folders with the tags each collects, and
+  `notes_create_smart_folder` creates one with the query Notes itself writes for a tag folder
+  (`note_smart_folders`, `note_smart_folder_create`). `notes_update_note_section` rewrites or appends to the
+  body under one heading only: the note's body is split into its top-level blocks and every block outside the
+  section — the heading's own included — is written back byte for byte, so a section edit cannot reformat the
+  rest of the note; checklists and attachments inside the section are kept the same way a full Markdown
+  rewrite keeps them. The write self-test gained a pin/tag/section round trip.
+
+
 - **Mac helper 0.9.5: place search returns opening hours.** `maps_search_places` places (and the resolved places in
   `maps_get_travel_time`) now carry `opening_hours` and `open_now` when Apple Maps knows the hours: all seven days,
   Monday first, each with `opens`/`closes` intervals in the place's local time, and `open_now` worked out in the

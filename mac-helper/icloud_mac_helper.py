@@ -33,7 +33,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-VERSION = "0.9.5"
+VERSION = "0.9.6"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPS_DIR = os.path.join(HERE, "ops")
 DEFAULT_CONFIG = os.path.expanduser("~/.config/icloud-mac-helper/config.json")
@@ -77,12 +77,21 @@ OPS = {
     "note_folder_create": {"name": ("str", True, 200), "account": ("str", False, 200), "parent_id": ("str", False, 500)},
     "note_move": {"id": ("str", True, 500), "title": ("str", True, 500), "folder_id": ("str", False, 500), "folder": ("str", False, 200)},
     "note_update": {"id": ("str", True, 500), "title": ("str", True, 500), "expected_hash": ("str", True, 8), "text": ("str", True, 100000),
-                    "mode": ("str", True, 7), "format": ("str", False, 8)},
+                    "mode": ("str", True, 7), "format": ("str", False, 8), "heading": ("str", False, 200), "section_action": ("str", False, 7)},
     "note_checklist_restore": {"id": ("str", True, 500), "title": ("str", True, 500)},
     # Notes attachments: answered by the notes bridge itself (bin/notes-bridge), never by a script; see NOTES_BRIDGE_OPS.
     "note_attachments": {"id": ("str", True, 500)},
     "note_attachment_data": {"id": ("str", True, 500), "attachment_id": ("str", True, 100), "max_bytes": ("int", False, 7340032)},
     "note_attachment_add": {"id": ("str", True, 500), "uti": ("str", True, 200), "filename": ("str", True, 500), "content_base64": ("str", True, 10000000)},
+    # Notes pin, tags and smart folders: answered by the notes bridge itself (bin/notes-bridge), never by a script; see NOTES_BRIDGE_OPS.
+    "note_meta": {"id": ("str", True, 500)},
+    "note_set_pinned": {"id": ("str", True, 500), "pinned": ("bool", True, 0)},
+    "note_tag_add": {"id": ("str", True, 500), "tag": ("str", True, 100)},
+    "note_tag_remove": {"id": ("str", True, 500), "tag": ("str", True, 100)},
+    "note_tags": {},
+    "notes_by_tag": {"tag": ("str", True, 100), "limit": ("int", False, 100)},
+    "note_smart_folders": {},
+    "note_smart_folder_create": {"name": ("str", True, 200), "tags": ("str", True, 500)},
     # iCloud Drive (paths are relative to the Drive; see ops/drive.py)
     "drive_list": {"path": ("str", False, 1000), "include_hidden": ("bool", False, 0), "limit": ("int", False, 1000)},
     "drive_search": {"query": ("str", True, 200), "path": ("str", False, 1000), "limit": ("int", False, 200)},
@@ -127,7 +136,8 @@ EVENTKIT_BIN = os.path.join(HERE, "bin", "reminders-eventkit")
 NOTES_BIN = os.path.join(HERE, "bin", "notes-bridge")
 # Operations the notes bridge answers on its own, with no JXA script: attachment listing and fetching live in Notes'
 # private data model, like checklist state, and the scripting interface cannot return an attachment's bytes at all.
-NOTES_BRIDGE_OPS = frozenset({"note_attachments", "note_attachment_data", "note_attachment_add"})
+NOTES_BRIDGE_OPS = frozenset({"note_attachments", "note_attachment_data", "note_attachment_add", "note_meta", "note_set_pinned",
+                              "note_tag_add", "note_tag_remove", "note_tags", "notes_by_tag", "note_smart_folders", "note_smart_folder_create"})
 # Apple Maps: travel times and place search through MapKit, a small program built by install.sh like the Reminders one.
 MAPS_BIN = os.path.join(HERE, "bin", "maps-cli")
 MAPS_OPS = frozenset({"maps_travel_time", "maps_search"})
@@ -254,7 +264,8 @@ def build_command(op, args):
 
 
 _NOTES_LIST_SECONDS = 30.0      # Notes listing through JXA is the slow path (0.5 to 22 s); a repeat within this time is served from here
-_NOTES_WRITES = frozenset({"note_create", "note_delete", "note_move", "note_update", "note_folder_create", "note_checklist_restore", "note_attachment_add"})
+_NOTES_WRITES = frozenset({"note_create", "note_delete", "note_move", "note_update", "note_folder_create", "note_checklist_restore", "note_attachment_add",
+                           "note_set_pinned", "note_tag_add", "note_tag_remove", "note_smart_folder_create"})
 _NOTES_CACHE = {}
 
 
@@ -339,14 +350,31 @@ def _bridge_attachments(note_id, timeout):
     return result.get("attachments", []), None
 
 
+def _bridge_meta(note_id, timeout):
+    """The note's pin state and tags through the bridge: the meta dict, or None when the bridge is
+    not installed or cannot answer. Meta is additive on a read (pin and tags are not in a note's
+    body), so a read never fails over it; the write operations answer through the bridge itself."""
+    ok, result, _error = _run_notes_bridge("note_meta", {"id": note_id}, timeout)
+    return result if ok and isinstance(result, dict) else None
+
+
 def _note_read(args, timeout):
     """A Markdown read gets the note's checklist items from the bridge, handed to the script as an
     extra argument (the script merges them into the Markdown and covers them in its hash). Without
-    a bridge the read is exactly what it was before checklists."""
+    a bridge the read is exactly what it was before checklists. Every read also carries the note's
+    pin state and tags from the bridge when it can answer (is_pinned, tags), because neither is in
+    the note's body and the scripting interface cannot see them at all."""
     if (args.get("format") or "plain") != "markdown":
-        return run_one("note_read", args, timeout)
-    items, _ = _bridge_checklist(args.get("id", ""), timeout)
-    return run_one("note_read", args, timeout, {"checklist": items} if items else None)
+        ok, result, error = run_one("note_read", args, timeout)
+    else:
+        items, _ = _bridge_checklist(args.get("id", ""), timeout)
+        ok, result, error = run_one("note_read", args, timeout, {"checklist": items} if items else None)
+    if ok and isinstance(result, dict) and not result.get("locked"):
+        meta = _bridge_meta(args.get("id", ""), timeout)
+        if meta is not None:
+            result["is_pinned"] = bool(meta.get("is_pinned"))
+            result["tags"] = [t.get("display", "") for t in meta.get("tags", []) if isinstance(t, dict)]
+    return ok, result, error
 
 
 def _note_create(args, timeout):
@@ -929,6 +957,44 @@ def selftest_write():
                 step("note delete (attachments cleanup)", proc.returncode == 0, None if proc.returncode == 0 else proc.stderr.decode("utf-8", "replace")[:200])
             except subprocess.TimeoutExpired:
                 step("note delete (attachments cleanup)", False, "timed out; delete the note called '%s attachments' by hand" % stamp)
+
+    # 0.9.6: pin, tags and a section edit on one note: pin it, tag it, find it by its tag, rewrite
+    # one section (the other section must come back unchanged), untag and unpin, then remove it.
+    nid = None
+    try:
+        ok, r, e = run_op("note_create", {"title": stamp + " sections", "format": "markdown",
+                                          "body": "## Alpha\n\nalpha body\n\n## Beta\n\nbeta body"}, timeout=60)
+        if step("note_create (sections)", ok, None if ok else e):
+            nid = r["id"]
+            ok, r, e = run_op("note_set_pinned", {"id": nid, "pinned": True}, timeout=60)
+            if step("note_set_pinned pins the note", ok and r.get("is_pinned") is True, None if ok else e):
+                ok, r, e = run_op("note_read", {"id": nid, "format": "markdown"}, timeout=60)
+                step("note_read shows the pin", ok and r.get("is_pinned") is True, None if ok else e)
+            ok, r, e = run_op("note_tag_add", {"id": nid, "tag": "SelftestTag"}, timeout=60)
+            if step("note_tag_add tags the note", ok and any(t.get("standardized") == "SELFTESTTAG" for t in r.get("tags", [])), None if ok else e):
+                ok, r, e = run_op("notes_by_tag", {"tag": "SelftestTag"}, timeout=60)
+                step("notes_by_tag finds the note", ok and any(n.get("id") == nid for n in r.get("notes", [])), None if ok else e)
+                ok, r, e = run_op("note_read", {"id": nid, "format": "markdown"}, timeout=60)
+                if step("note_read (sections)", ok, None if ok else e):
+                    ok, r2, e = run_op("note_update", {"id": nid, "title": stamp + " sections", "mode": "section", "format": "markdown",
+                                                       "expected_hash": r["content_hash"], "heading": "Alpha", "section_action": "replace",
+                                                       "text": "alpha rewritten"}, timeout=60)
+                    if step("note_update rewrites one section", ok, None if ok else e):
+                        ok, r, e = run_op("note_read", {"id": nid, "format": "markdown"}, timeout=60)
+                        step("the other section is unchanged", ok and "alpha rewritten" in r.get("text", "")
+                             and "beta body" in r.get("text", "") and "alpha body" not in r.get("text", ""), None if ok else e)
+                ok, r, e = run_op("note_tag_remove", {"id": nid, "tag": "SelftestTag"}, timeout=60)
+                step("note_tag_remove untags the note", ok and r.get("tags") == [], None if ok else e)
+            ok, r, e = run_op("note_set_pinned", {"id": nid, "pinned": False}, timeout=60)
+            step("note_set_pinned unpins the note", ok and r.get("is_pinned") is False, None if ok else e)
+    finally:
+        if nid:
+            try:
+                proc = subprocess.run([OSASCRIPT, "-l", "JavaScript", os.path.join(OPS_DIR, "selftest_note_delete.js"), json.dumps({"id": nid})],
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+                step("note delete (sections cleanup)", proc.returncode == 0, None if proc.returncode == 0 else proc.stderr.decode("utf-8", "replace")[:200])
+            except subprocess.TimeoutExpired:
+                step("note delete (sections cleanup)", False, "timed out; delete the note called '%s sections' by hand" % stamp)
 
     overall = "pass" if all(s["ok"] for s in steps) else "fail"
     print(json.dumps({"helper_version": VERSION, "steps": steps, "overall": overall}, indent=2))

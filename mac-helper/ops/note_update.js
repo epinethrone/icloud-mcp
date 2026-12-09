@@ -1,6 +1,9 @@
 // Change the text of one note: append text to it, or replace its text. Arguments: id, title (the note's current title),
 // expected_hash (content_hash from note_read, so a note that changed since it was read is never overwritten), text, mode
-// ("append" or "replace"), format ("plain" or "markdown"). Refuses locked notes and notes in Recently Deleted.
+// ("append", "replace" or "section"), format ("plain" or "markdown"). Refuses locked notes and notes in Recently Deleted.
+// Mode "section" (Markdown only) takes heading and section_action ("replace" or "insert"): it rewrites or appends to
+// only the body under that heading — the heading's own block and every block outside the section go back byte for
+// byte as they were (see splitChunks below), so a section edit cannot reformat the rest of the note.
 // Attachments are kept: an attachment that is not a table sits in the body as an <object> block, and those blocks are
 // carried over byte for byte (see attachmentBlocks below) and counted again after the write, with the old body put
 // back when the count falls short — so a rewrite can be refused, but it cannot silently lose an attachment. The helper
@@ -504,11 +507,90 @@ function checklistToggles(oldHtml, currentItems, newText, newItems) {
   return toggles;
 }
 
+
+function splitChunks(html) {
+  // The top-level blocks of a note body as raw substrings: each chunk is one top-level element
+  // plus whatever text (in practice the newline Notes puts between blocks) precedes the next
+  // one. Concatenating the chunks gives the body back byte for byte, which is what lets a
+  // section edit leave everything outside the section exactly as it was.
+  var chunks = [], cur = "", hasEl = false, depth = 0;
+  var re = /<!--[\s\S]*?-->|<\/?[a-zA-Z][a-zA-Z0-9]*(?:\s+[a-zA-Z-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"'][^\s>]*))?)*\s*\/?>|[^<]+/g;
+  var m;
+  while ((m = re.exec(html)) !== null) {
+    var tok = m[0];
+    if (tok.charAt(0) !== "<" || tok.indexOf("<!--") === 0) { cur += tok; continue; }
+    var closing = tok.charAt(1) === "/";
+    var tagm = /^<\/?([a-zA-Z][a-zA-Z0-9]*)/.exec(tok);
+    var tag = tagm ? tagm[1].toLowerCase() : "";
+    var selfClose = /\/>$/.test(tok) || tag === "br" || tag === "hr" || tag === "img" || tag === "input" || tag === "meta" || tag === "link";
+    if (!closing && depth === 0) {
+      if (hasEl) { chunks.push(cur); cur = ""; hasEl = false; }
+      hasEl = true;
+      cur += tok;
+      if (!selfClose) depth = 1;
+    } else if (!closing) { cur += tok; if (!selfClose) depth++; }
+    else { cur += tok; if (depth > 0) depth--; }
+  }
+  if (cur) chunks.push(cur);
+  return chunks;
+}
+
+function chunkHeading(chunk) {
+  // {level, text} when the chunk's element is a heading (an <h1>-<h3>, or a div Notes styles as
+  // one — the same shapes headingLevel recognises), else null.
+  var nodes = parseHtml(chunk);
+  for (var i = 0; i < nodes.length; i++) {
+    var node = nodes[i];
+    if (node.text !== undefined) continue;
+    if (node.tag === "h1" || node.tag === "h2" || node.tag === "h3") {
+      return { level: node.tag === "h1" ? 1 : node.tag === "h2" ? 2 : 3, text: nodeText(node).trim() };
+    }
+    if (node.tag === "div") {
+      var level = headingLevel(node);
+      if (level) return { level: level, text: nodeText(node).trim() };
+    }
+    return null;
+  }
+  return null;
+}
+
+function chunkChecklistItems(chunk, ck) {
+  // The checklist items of one chunk, matched against the bridge's items in document order
+  // (the same matching listToMd does: a plain <ul> item whose text is the next bridge item).
+  // ck.next advances past every item matched, in this chunk or an earlier one.
+  var matched = [];
+  if (!ck || !ck.items.length) return matched;
+  function walkList(listNode) {
+    (listNode.children || []).forEach(function (child) {
+      if (child.tag === "li") {
+        if (listNode.tag === "ul" && ck.next < ck.items.length) {
+          var plain = (child.children || []).filter(function (c) { return c.tag !== "ul" && c.tag !== "ol"; }).map(nodeText).join("").trim();
+          if (plain === ck.items[ck.next].text.trim()) { matched.push(ck.items[ck.next]); ck.next++; }
+        }
+        (child.children || []).forEach(function (c) { if (c.tag === "ul" || c.tag === "ol") walkList(c); });
+      } else if (child.tag === "ul" || child.tag === "ol") walkList(child);
+    });
+  }
+  (function walk(nodes) {
+    nodes.forEach(function (node) {
+      if (node.text !== undefined) return;
+      if (node.tag === "ul" || node.tag === "ol") walkList(node);
+      else if (node.children) walk(node.children);
+    });
+  })(parseHtml(chunk));
+  return matched;
+}
+
 function update(app, a, env) {
-  if (a.mode !== "append" && a.mode !== "replace") throw new Error("mode must be 'append' or 'replace'. Nothing was changed.");
-  if (!a.text) throw new Error("text is empty. Nothing was changed.");
+  if (a.mode !== "append" && a.mode !== "replace" && a.mode !== "section") throw new Error("mode must be 'append', 'replace' or 'section'. Nothing was changed.");
+  if (!a.text && a.mode !== "section") throw new Error("text is empty. Nothing was changed.");
+  if (a.mode === "section") {
+    if (!a.heading) throw new Error("a heading is required for a section edit. Nothing was changed.");
+    if (a.section_action && a.section_action !== "replace" && a.section_action !== "insert") throw new Error("section_action must be 'replace' or 'insert'. Nothing was changed.");
+  }
   var format = a.format || "plain";
   if (format !== "plain" && format !== "markdown") throw new Error("format must be 'plain' or 'markdown'. Nothing was changed.");
+  if (a.mode === "section" && format !== "markdown") throw new Error("a section edit needs format 'markdown' (its content_hash covers the note's HTML and its headings). Read the note as markdown first. Nothing was changed.");
   var n = findNote(app, a.id);
   var title = n.name();
   if (norm(title) !== norm(a.title)) throw new Error("title does not match: this id belongs to a note titled '" + title + "'. Nothing was changed.");
@@ -566,7 +648,61 @@ function update(app, a, env) {
   }
 
   var html;
-  if (a.mode === "append") {
+  var applyItems = null;   // section mode: the note's full checklist item list after the edit
+  if (a.mode === "section") {
+    var chunks = splitChunks(old);
+    if (chunks.join("") !== old) throw new Error("the note's text could not be split into sections safely, so it is not changed. Nothing was changed.");
+    var hi = -1, hLevel = 0;
+    for (var ci = 1; ci < chunks.length; ci++) {   // chunk 0 is the title, never a section
+      var hd = chunkHeading(chunks[ci]);
+      if (hd && norm(hd.text) === norm(a.heading)) { hi = ci; hLevel = hd.level; break; }
+    }
+    if (hi < 0) throw new Error("the note has no section headed '" + a.heading + "'. Nothing was changed.");
+    var ei = chunks.length;
+    for (var cj = hi + 1; cj < chunks.length; cj++) {
+      var hd2 = chunkHeading(chunks[cj]);
+      if (hd2 && hd2.level <= hLevel) { ei = cj; break; }
+    }
+    // The section's attachment blocks, in order: the new text keeps each one with an
+    // "[attachment]" line, exactly as a full replace keeps the note's.
+    var sectionBlocks = [], sectionStray = false;
+    for (var cb = hi + 1; cb < ei; cb++) {
+      var ab = attachmentBlocks(chunks[cb]);
+      if (ab.stray) sectionStray = true;
+      ab.blocks.forEach(function (b) { sectionBlocks.push(b); });
+    }
+    if (sectionStray) throw new Error("an attachment sits inside other content in that section, where it cannot be carried over safely, so the note is not changed. Nothing was changed.");
+    var generated = markdownToHtml(a.text || "");
+    var usedS = 0, missingS = false;
+    generated = generated.replace(/<div>\[attachment\]<\/div>/g, function () {
+      if (usedS < sectionBlocks.length) return sectionBlocks[usedS++];
+      missingS = true; return "";
+    });
+    if (missingS || usedS !== sectionBlocks.length) {
+      throw new Error("that section has " + sectionBlocks.length + " attachment(s), so the new text needs exactly that many '[attachment]' lines; it has " + ((a.text || "").split("\n").filter(function (l) { return l.trim() === "[attachment]"; }).length) + ". Nothing was changed.");
+    }
+    // Checklist items before, inside and after the section, so the bridge can be handed the
+    // note's whole list after the edit (a body write drops every checklist style, as a full
+    // replace does; the helper puts them all back and undoes the change if it cannot).
+    if (ck !== null) {
+      var state = { items: ck, next: 0 };
+      var beforeItems = [], sectionItems = [], afterItems = [];
+      for (var cc = 0; cc < chunks.length; cc++) {
+        var got = chunkChecklistItems(chunks[cc], state).map(function (p) { return { text: p.text, done: !!p.done }; });
+        if (cc <= hi) beforeItems = beforeItems.concat(got);
+        else if (cc < ei) sectionItems = sectionItems.concat(got);
+        else afterItems = afterItems.concat(got);
+      }
+      applyItems = (a.section_action === "insert")
+        ? beforeItems.concat(sectionItems).concat(newItems).concat(afterItems)
+        : beforeItems.concat(newItems).concat(afterItems);
+    }
+    var head = chunks.slice(0, hi + 1).join("");
+    var tail = chunks.slice(ei).join("");
+    html = (a.section_action === "insert")
+      ? head + chunks.slice(hi + 1, ei).join("") + generated + tail
+      : head + generated + tail;
+  } else if (a.mode === "append") {
     // The old body goes in verbatim, attachments and all, so nothing moves. An "[attachment]"
     // line in the added Markdown would have nothing to point at (the attachments are already in
     // the note, in their places), so it is refused rather than written as if it were one.
@@ -607,14 +743,15 @@ function update(app, a, env) {
   }
   var afterText = String(n.plaintext() || "");
   var result = { id: n.id(), title: n.name(), folder: folder, mode: a.mode, backup: saved, chars: afterText.length };
+  if (a.mode === "section") result.heading = a.heading;
   if (carried.blocks.length) result.attachments_preserved = carried.blocks.length;
-  if (ck !== null && (hasChecklist || newItems.length)) {
+  if (ck !== null && (hasChecklist || newItems.length || applyItems !== null)) {
     // The rewrite dropped every checklist style (they are not in the HTML). The helper puts
     // the items back through the bridge — on an append the note's existing items keep their
     // state and the new text's items are added — and refreshes content_hash from a read once
     // it has, since the new items' todo ids are the bridge's to assign. If the items cannot
     // be put back, the helper restores the backup and reports the change as not made.
-    result.bridge_apply = (a.mode === "append" ? ck.map(function (p) { return { text: p.text, done: !!p.done }; }) : []).concat(newItems);
+    result.bridge_apply = applyItems !== null ? applyItems : (a.mode === "append" ? ck.map(function (p) { return { text: p.text, done: !!p.done }; }) : []).concat(newItems);
     result.checklist_old = ck.map(function (p) { return { text: p.text, done: !!p.done }; });
   } else {
     result.content_hash = format === "markdown" ? contentHash(String(n.body() || "")) : contentHash(afterText);
