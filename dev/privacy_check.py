@@ -408,7 +408,8 @@ def main(base: str | None) -> int:
     for p in problems:
         # A problem string holds only a path, a line number and a category — never a matched value
         # (that invariant is what scan() is built on), so printing one logs no sensitive data.
-        print(p)  # codeql[py/clear-text-logging-sensitive-data]
+        # codeql[py/clear-text-logging-sensitive-data]
+        print(p)
     print(f"privacy check: {len(problems)} problem(s)" if problems else "privacy check: clean")
     return 1 if problems else 0
 
