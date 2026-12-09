@@ -6,10 +6,10 @@
 
 # Your iCloud, in your AI.
 
-Mail, Calendar, Contacts, Reminders, Notes, iCloud Drive, Maps, Messages and Health.<br>
+Mail, Calendar, Contacts, Reminders, Notes, iCloud Drive, Maps, Messages, Health and Photos.<br>
 For Claude, Codex, ChatGPT or any MCP client. It asks before anything leaves.
 
-<sub>93 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
+<sub>126 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
 
 <br>
 
@@ -145,7 +145,7 @@ and hands-on runs against a live iCloud account for the quirks only Apple's serv
 | **Your AI**<br>Claude, Codex, ChatGPT… | → OAuth + MCP → | **icloud-mcp**<br>on your server or your Mac | → IMAP · SMTP · CalDAV · CardDAV → | **iCloud**<br>Mail · Calendar · Contacts |
 | **Menu bar app**<br>optional, on the same Mac | → admin, this Mac only → | **Mac helper**<br>optional, connects out over pinned TLS | → EventKit · MapKit → | **On your Mac**<br>Reminders · Notes · Drive · Maps · Messages · Health |
 
-<p align="center">Mail, Calendar and Contacts use Apple's standard protocols.<br>Reminders, Notes, iCloud Drive, Maps, Messages and Health go through an optional helper on your Mac.<br>It connects out, so your Mac never opens a port.</p>
+<p align="center">Mail, Calendar and Contacts use Apple's standard protocols.<br>Reminders, Notes, iCloud Drive, Maps, Messages, Health and Photos go through an optional helper on your Mac.<br>It connects out, so your Mac never opens a port.</p>
 
 <br>
 
@@ -176,7 +176,7 @@ The server runs on your own computer. Your client starts it when it needs it and
 2. Double-click it, or drag it onto Claude Desktop → Settings → Extensions.
 3. Fill in your Apple Account email, an [app-specific password](https://account.apple.com) (Claude Desktop keeps it in your system keychain), your name and your time zone, such as `Europe/Amsterdam`.
 
-It starts approval-first: mail is saved to Drafts for you to send, and invitations to other people are off. This covers Mail, Calendar and Contacts. Reminders, Notes and iCloud Drive need the [Mac helper](#reminders-notes-icloud-drive-maps-messages-and-health-through-your-mac) and the manual setup below.
+It starts approval-first: mail is saved to Drafts for you to send, and invitations to other people are off. This covers Mail, Calendar and Contacts. Reminders, Notes and iCloud Drive need the [Mac helper](#reminders-notes-icloud-drive-maps-messages-health-and-photos-through-your-mac) and the manual setup below.
 
 ### Manual setup (any MCP client)
 
@@ -234,7 +234,7 @@ If your client can't find `uvx`, use its full path (`which uvx`). Without uv, `p
 
 **How sending works locally.** There is no approval page, so with the default `SEND_REQUIRES_APPROVAL=true` every message your AI sends is saved to your **Drafts** folder instead, and the result says so. You review it in Mail and press Send yourself. Set `SEND_REQUIRES_APPROVAL=false` to let it send directly; your client's own approval prompt is then the only check.
 
-**Reminders, Notes and iCloud Drive locally.** Add `ENABLE_REMINDERS=true` (and/or `ENABLE_NOTES`, `ENABLE_DRIVE`) and a `BRIDGE_TOKEN` to the env file, start your client once, then [install the Mac helper](#reminders-notes-icloud-drive-maps-messages-and-health-through-your-mac) with server `https://127.0.0.1:8001` and the fingerprint from `~/.icloud-mcp/bridge_fingerprint.txt`. In local mode the bridge only listens on `127.0.0.1`. If two clients start the server at once, only the first gets the Mac tools; Mail, Calendar and Contacts work in both.
+**Reminders, Notes and iCloud Drive locally.** Add `ENABLE_REMINDERS=true` (and/or `ENABLE_NOTES`, `ENABLE_DRIVE`) and a `BRIDGE_TOKEN` to the env file, start your client once, then [install the Mac helper](#reminders-notes-icloud-drive-maps-messages-health-and-photos-through-your-mac) with server `https://127.0.0.1:8001` and the fingerprint from `~/.icloud-mcp/bridge_fingerprint.txt`. In local mode the bridge only listens on `127.0.0.1`. If two clients start the server at once, only the first gets the Mac tools; Mail, Calendar and Contacts work in both.
 
 ## Quick start
 
@@ -559,7 +559,7 @@ Connections stay signed in for 10 minutes after the last call (`IMAP_IDLE_SECOND
 
 [`menubar/`](https://github.com/epinethrone/icloud-mcp/blob/main/menubar/README.md) holds **iCloud MCP Control**, a native macOS app for a server that runs on your Mac. Its menu is a standard macOS menu, like Time Machine's: it shows whether the server is up, how many tools and connected apps it has and any problem in plain words, and lets you pause the server (tools answer that it is paused, nobody is disconnected), restart or stop it, the Mac helper and a tunnel. Its Settings change the owner passcode, replace the iCloud app-specific password (tested with iCloud before it is saved) and list every connected app with when it was last used, so you can sign out one, a group or all of them. Turn on its admin API with `ADMIN_PORT`: it listens on 127.0.0.1 only, on its own port, and every request needs the token the server writes to `admin-token` in its data folder.
 
-## Reminders, Notes, iCloud Drive, Maps, Messages and Health through your Mac
+## Reminders, Notes, iCloud Drive, Maps, Messages, Health and Photos through your Mac
 
 Apple only exposes Reminders, Notes, iCloud Drive, Apple Maps, your Messages history and Health data on its own devices, so a small helper ([`mac-helper/`](https://github.com/epinethrone/icloud-mcp/blob/main/mac-helper/README.md)) runs on your Mac and does the work when the server asks.
 
