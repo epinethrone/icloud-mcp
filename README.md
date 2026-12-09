@@ -48,8 +48,8 @@ Plus a health check that tests every service in one call.
 <td width="33%" valign="top"><img src="assets/icons/contacts.svg" alt="" width="46"><br><b>Contacts</b> · 11 tools<br>Find anyone, even misspelled. Addresses, phones, emails.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><img src="assets/icons/reminders.svg" alt="" width="46"><br><b>Reminders</b> · 10 tools<br>Repeating, with alerts, live through EventKit.<br><sub>WITH THE MAC HELPER</sub></td>
-<td width="33%" valign="top"><img src="assets/icons/notes.svg" alt="" width="46"><br><b>Notes</b> · 9 tools<br>Read, edit and organise into folders.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/reminders.svg" alt="" width="46"><br><b>Reminders</b> · 15 tools<br>Repeating, with alerts, sections and subtasks, live through EventKit.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/notes.svg" alt="" width="46"><br><b>Notes</b> · 20 tools<br>Read, edit and organise into folders.<br><sub>WITH THE MAC HELPER</sub></td>
 <td width="33%" valign="top"><img src="assets/icons/drive.svg" alt="" width="46"><br><b>iCloud Drive</b> · 10 tools<br>Search inside documents, send, write and tidy files.<br><sub>WITH THE MAC HELPER</sub></td>
 </tr>
 <tr>
@@ -348,7 +348,7 @@ Most clients can also ask you before a tool runs (in Claude, "ask before use" pe
 
 ## Tools
 
-**92 tools.** 50 for Mail, Calendar, Contacts, the clock and the health check, 40 more with the optional Mac helper, and 2 for Shortcuts you allowlist. Open a section for the details.
+**101 tools.** 50 for Mail, Calendar, Contacts, the clock and the health check, 49 more with the optional Mac helper, and 2 for Shortcuts you allowlist. Open a section for the details.
 
 Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). Eleven tools were renamed in 0.7.0 and 36 in 0.12.0 (a verb with no noun, such as `mail_send`) to follow that pattern; `TOOLS` still accepts the old names and logs the new one.
 
@@ -410,23 +410,32 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 </details>
 
 <details>
-<summary><b>Reminders</b> &nbsp;·&nbsp; 10 tools, with the Mac helper</summary>
+<summary><b>Reminders</b> &nbsp;·&nbsp; 28 tools, with the Mac helper</summary>
 
-`reminders_list_lists`, `reminders_list_reminders`, `reminders_create_reminder`, `reminders_update_reminder`, `reminders_complete_reminder`, `reminders_move_reminder` (the same reminder to another list, nothing deleted), `reminders_delete_reminder` (Reminders has no Recently Deleted, so this is final), `reminders_create_list`, `reminders_update_list` (rename), `reminders_delete_list` (with everything in it, only after a preview and its token)
+`reminders_list_lists`, `reminders_list_reminders`, `reminders_create_reminder`, `reminders_update_reminder`, `reminders_complete_reminder`, `reminders_move_reminder` (the same reminder to another list, nothing deleted), `reminders_delete_reminder` (Reminders has no Recently Deleted, so this is final), `reminders_create_list`, `reminders_update_list` (rename), `reminders_delete_list` (with everything in it, only after a preview and its token), `reminders_list_sections`, `reminders_create_section`, `reminders_move_reminder_to_section`, `reminders_list_subtasks`, `reminders_create_subtask`, `reminders_update_flagged`, `reminders_update_urgent`, `reminders_update_list_pinned`, `reminders_update_list_groceries`, `reminders_list_smart_lists`, `reminders_create_smart_list`, `reminders_delete_smart_list`, `reminders_list_templates`, `reminders_create_template`, `reminders_create_list_from_template`, `reminders_delete_template`, `reminders_list_attachments`, `reminders_create_image_attachment`, `reminders_create_file_attachment`
 
 - Runs through Apple's EventKit: every read is live and takes about 20 to 40 ms, however long your lists are. Active reminders by default; `completed="only"` lists what was done in a window, with when.
+- Sections inside a list and subtasks under a reminder have no EventKit API, so they go through the same private ReminderKit bridge as the URL field (helper 0.9.7): sections can be listed and created, a reminder can be created in or moved into a section, and subtasks can be listed and created (a subtask is an ordinary reminder after that, so completing or editing it uses the usual tools). Saved section memberships have no ReminderKit read, so they are read from the membership record ReminderKit itself stores on the list; if that store cannot be opened, sections still list and reminders simply show no section.
+- Flagged and Urgent reminders, pinned lists and Groceries lists, custom smart lists, list templates and image
+  attachments have no EventKit API either, so they use the same bridge (helper 0.9.8): a reminder can be flagged or
+  marked Urgent, a list can be pinned or made a Groceries list (which files new items under category sections by
+  itself), a smart list is a saved filter over tags, priorities and the flag, a list can be saved as a template and
+  new lists created from it, and an image or a file (a PDF, a text file, an archive) can be attached to a
+  reminder. The state those features keep outside EventKit is read from Reminders' own store, read-only.
 - Repeating reminders (`repeat`, daily or coarser: `FREQ=WEEKLY;BYDAY=MO`, `FREQ=MONTHLY;BYMONTHDAY=1;COUNT=12`) and extra alerts (`alerts_minutes_before`, `alerts_at`). Changing alerts keeps the alert at the due time itself.
 - List names can repeat across accounts, so tools accept a `list_id` and refuse an ambiguous name. Due dates are validated as real dates (a bare date means 09:00 local time).
 
 </details>
 
 <details>
-<summary><b>Notes</b> &nbsp;·&nbsp; 11 tools, with the Mac helper</summary>
+<summary><b>Notes</b> &nbsp;·&nbsp; 20 tools, with the Mac helper</summary>
 
-`notes_list_folders`, `notes_list_notes`, `notes_read_note`, `notes_create_note`, `notes_append_to_note`, `notes_update_note`, `notes_create_folder`, `notes_move_note`, `notes_delete_note`, `notes_list_attachments`, `notes_get_attachment`
+`notes_list_folders`, `notes_list_notes`, `notes_read_note`, `notes_create_note`, `notes_append_to_note`, `notes_update_note`, `notes_update_note_section`, `notes_create_folder`, `notes_move_note`, `notes_delete_note`, `notes_list_attachments`, `notes_get_attachment`, `notes_create_attachment`, `notes_update_pin`, `notes_list_tags`, `notes_list_notes_by_tag`, `notes_append_tag`, `notes_delete_tag`, `notes_list_smart_folders`, `notes_create_smart_folder`
 
 - Read, create, **edit** and **organise**: add to a note (`notes_append_to_note`, keeps headings, lists and styling; notes with tables are refused in plain mode, not in Markdown) or rewrite it (`notes_update_note`, keeps the title), create folders and subfolders, and move notes between them. With `format="markdown"` on create, append, update and read, the body is Markdown — headings, bulleted and numbered lists, tables, bold, italic, strikethrough, code and links become real Notes formatting, a read returns Markdown, and checklist lines (`- [ ]` / `- [x]`) become real checklist items whose state a read returns and an update can tick or untick without changing anything else. (Notes stores checklist state outside the note body, so the Mac helper carries a small program for it, built by its installer like the Reminders one.)
 - **Attachments can be read, and edits keep them.** `notes_list_attachments` lists a note's attachments (name, type, size; a gallery's photos are listed under it), and `notes_get_attachment` returns one attachment's bytes, base64-encoded, up to 7 MiB — a photo, a PDF, a scan. (Attachment bytes are not in a note's body, so the helper's Notes program fetches them from Notes' own data store, like checklist state.) Append and update keep every attachment: an append leaves them where they are, a Markdown rewrite keeps each one at its `[attachment]` line (or at the end when the text does not mention it), and after a rewrite the attachments are checked against Notes' own list — a rewrite that would lose one is undone and refused instead. An attachment embedded inside other content, rather than on its own line, is refused rather than risked.
+- **Pin, tag and file a note.** `notes_update_pin` pins a note to the top of its folder, and a read returns the pin state and the note's tags with it. Tags are Notes' own hashtags: `notes_append_tag` and `notes_delete_tag` add and remove one, `notes_list_tags` lists them and `notes_list_notes_by_tag` lists the notes under one; `notes_list_smart_folders` shows the smart folders and the tags each collects, and `notes_create_smart_folder` makes one over a set of tags. `notes_create_attachment` attaches a file to a note. Pin state and tags are not in a note's body, so the helper's Notes program reads and writes them in Notes' own data store, like checklist state, and checks each change against Notes' own tag list before reporting it.
+- **Edit one section.** `notes_update_note_section` replaces or adds to the body under one heading, guarded by the same `content_hash` as a full rewrite; every block outside the section is written back byte for byte, so the rest of the note keeps its formatting exactly.
 - **Edits are guarded.** `notes_read_note` returns a `content_hash`; append and update need it with the current title, so a note that changed since it was read is never overwritten. Locked notes and notes in Recently Deleted are refused, and the old version is saved to `~/Library/Application Support/icloud-mac-helper/note-backups/` before anything is written.
 - Move and delete act on one note at a time and need its **current title** as well as its id, so a stale or wrong id changes nothing.
 - Delete moves a note to **Recently Deleted**, where you can recover it for about 30 days. It refuses locked notes, and notes already in Recently Deleted, because removing them from there would be permanent. Nothing is ever moved into Recently Deleted.

@@ -362,12 +362,13 @@ def test_note_backups_older_than_30_days_go_to_the_trash_and_nothing_else(tmp_pa
 class _FakeBridge:
     """Stands in for bin/notes-bridge: canned paragraphs, recorded calls, failable per operation."""
 
-    def __init__(self, paragraphs=(), fail=(), missing=False, attachments=()):
+    def __init__(self, paragraphs=(), fail=(), missing=False, attachments=(), meta=None):
         self.paragraphs = list(paragraphs)
         self.fail = set(fail)
         self.missing = missing
         self.calls = []
         self.attachments = list(attachments)
+        self.meta = meta
 
     def __call__(self, op, args, timeout=60):
         self.calls.append((op, args))
@@ -381,6 +382,8 @@ class _FakeBridge:
             return True, {"attachments": list(self.attachments), "has_attachments": bool(self.attachments)}, None
         if op == "note_attachment_data":
             return True, {"attachment": {"id": args["attachment_id"], "content_base64": "AA=="}}, None
+        if op == "note_meta":
+            return True, self.meta or {"is_pinned": False, "tags": [], "has_tags": False}, None
         return True, {"paragraphs": self.paragraphs, "has_checklist": False}, None
 
 
@@ -416,12 +419,14 @@ def test_a_markdown_read_without_the_bridge_is_the_old_read(monkeypatch):
     assert ok and calls[0][2] is None
 
 
-def test_a_plain_read_never_asks_the_bridge(monkeypatch):
+def test_a_plain_read_asks_the_bridge_only_for_pin_and_tags_never_for_paragraphs(monkeypatch):
+    # Since 0.9.6 a read carries the note's pin state and tags, which only the bridge can see; a
+    # plain read still never asks it for paragraphs (checklist state stays a Markdown-only cost).
     bridge = _FakeBridge(CK_PARAS)
     monkeypatch.setattr(helper, "_run_notes_bridge", bridge)
     _fake_run_one(monkeypatch, {"note_read": (True, {"id": "n1"}, None)})
     helper.run_op("note_read", {"id": "n1"})
-    assert bridge.calls == []
+    assert bridge.calls == [("note_meta", {"id": "n1"})]
 
 
 def test_a_create_applies_its_checklist_items_through_the_bridge(monkeypatch):
@@ -576,3 +581,38 @@ def test_an_update_whose_apply_works_gets_its_hash_from_a_read(monkeypatch):
     _fake_run_one(monkeypatch, {"note_update": (True, updated, None), "note_read": (True, {"content_hash": "feed1234"}, None)})
     ok, result, _ = helper.run_op("note_update", {"id": "n1", "title": "Shopping", "expected_hash": "abcd1234", "text": "- [ ] bread", "mode": "replace", "format": "markdown"})
     assert ok and result["content_hash"] == "feed1234" and "bridge_apply" not in result
+
+
+# ------------------------------------------------------------------ notes pin, tags and smart folders: the bridge answers alone
+def test_the_new_bridge_operations_are_validated_and_passed_through(monkeypatch):
+    bridge = _FakeBridge()
+    monkeypatch.setattr(helper, "_run_notes_bridge", bridge)
+    ok, _, _ = helper.run_op("note_meta", {"id": "n1"})
+    assert ok and bridge.calls[-1] == ("note_meta", {"id": "n1"})
+    ok, _, _ = helper.run_op("note_set_pinned", {"id": "n1", "pinned": True})
+    assert ok and bridge.calls[-1] == ("note_set_pinned", {"id": "n1", "pinned": True})
+    ok, _, _ = helper.run_op("note_tag_add", {"id": "n1", "tag": "Work"})
+    assert ok and bridge.calls[-1] == ("note_tag_add", {"id": "n1", "tag": "Work"})
+    ok, _, _ = helper.run_op("notes_by_tag", {"tag": "Work", "limit": 5})
+    assert ok and bridge.calls[-1] == ("notes_by_tag", {"tag": "Work", "limit": 5})
+    ok, _, _ = helper.run_op("note_smart_folder_create", {"name": "Filed", "tags": "Work,Home"})
+    assert ok and bridge.calls[-1] == ("note_smart_folder_create", {"name": "Filed", "tags": "Work,Home"})
+    ok, _, error = helper.run_op("note_set_pinned", {"id": "n1", "pinned": "yes"})
+    assert not ok and "true or false" in error
+    ok, _, error = helper.run_op("note_tag_add", {"id": "n1"})
+    assert not ok and "needs" in error
+
+
+def test_a_read_carries_the_notes_pin_state_and_tags(monkeypatch):
+    meta = {"is_pinned": True, "tags": [{"display": "Work", "standardized": "WORK"}], "has_tags": True}
+    monkeypatch.setattr(helper, "_run_notes_bridge", _FakeBridge(meta=meta))
+    _fake_run_one(monkeypatch, {"note_read": (True, {"id": "n1", "text": "hi"}, None)})
+    ok, result, _ = helper.run_op("note_read", {"id": "n1"})
+    assert ok and result["is_pinned"] is True and result["tags"] == ["Work"]
+
+
+def test_a_read_without_a_bridge_keeps_exactly_the_old_result(monkeypatch):
+    monkeypatch.setattr(helper, "_run_notes_bridge", _FakeBridge(missing=True))
+    _fake_run_one(monkeypatch, {"note_read": (True, {"id": "n1", "text": "hi"}, None)})
+    ok, result, _ = helper.run_op("note_read", {"id": "n1"})
+    assert ok and result == {"id": "n1", "text": "hi"}

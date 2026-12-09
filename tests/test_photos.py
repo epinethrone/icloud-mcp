@@ -39,7 +39,7 @@ def test_photos_tools_exist_only_when_enabled(s):
 
 def test_photos_is_read_only_in_the_operation_table():
     assert {op for op in bridge_mod.OPS if op.startswith("photos_")} == {"photos_search", "photos_albums", "photos_metadata", "photos_data", "photos_status"}
-    assert bridge_mod.OP_MIN_HELPER["photos_search"] == "0.9.6"
+    assert bridge_mod.OP_MIN_HELPER["photos_search"] == "0.9.9"
 
 
 def test_exactly_the_given_arguments_go_to_the_mac_and_caps_are_applied(s):
@@ -68,7 +68,7 @@ def test_the_helper_runs_the_photos_program_with_one_json_argument():
     spec.loader.exec_module(helper)
     cmd = helper.build_command("photos_search", {"keyword": "screenshot"})
     assert cmd[0].endswith("bin/photos-cli") and cmd[1] == "photos_search" and json.loads(cmd[2]) == {"keyword": "screenshot"}
-    assert helper.VERSION == "0.9.6"
+    assert helper.VERSION == "0.9.9"
 
 
 def test_instructions_with_photos_name_only_offered_tools(s):

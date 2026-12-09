@@ -106,7 +106,11 @@ whether the helper is online.
 
 To also prove the write operations on this Mac, run it with `--selftest-write`. It creates, edits (including through an old-style
 `x-apple-reminder://` id), completes and deletes one temporary reminder; creates a temporary list with a repeating reminder
-with alerts, lists it as completed, renames the list and deletes it
+with alerts, lists it as completed, renames the list and deletes it; creates a section in a temporary list, puts a reminder in it,
+adds a subtask to that reminder, completes the subtask and takes the reminder back out of the section;
+flags and marks Urgent a reminder in a scratch list, pins that list and makes it a Groceries list, saves it as a
+template, creates a list from the template, attaches a 1x1 image to the reminder and reads it back, and creates
+and deletes a smart list;
 and creates and deletes two temporary notes (one plain, one a Markdown checklist that is read back and has an item ticked;
 both named `icloud-mac-helper selftest ...`), removing them even if a step fails. It touches your data, so
 it is never run automatically.
@@ -130,7 +134,9 @@ it is never run automatically.
   (`completed=only` or `all`). Since 0.5.0: repeat rules (daily or coarser), extra alerts, and creating, renaming and deleting lists.
 * The Reminders program is rebuilt only when its source changes, and the same source always gives the same program, so reinstalling
   keeps the Reminders permission. The JXA Reminders scripts in `ops/` are no longer run; they stay as reference for things EventKit
-  cannot do (subtasks, tags, sections, attachments).
+  cannot do (tags, attachments). Sections and subtasks also have no EventKit API; since 0.9.7 the Reminders program does them through
+  the private ReminderKit framework, guarded so a changed private API fails those operations with a clear message instead of
+  corrupting anything, and saved section memberships are read from the membership record ReminderKit stores on each list (read-only).
 * `SHA256SUMS` in the package covers **source only**, including `eventkit/reminders-eventkit.swift` and `eventkit/Info.plist`. That is
   deliberate, not a gap: the Reminders program is compiled on your Mac at install time, so there is no binary to checksum. Do not "fix" this by
   shipping a prebuilt binary. macOS ties the Reminders permission to the exact build, and building on the Mac from checksummed source is what
