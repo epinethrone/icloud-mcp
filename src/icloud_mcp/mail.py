@@ -346,8 +346,13 @@ def _add_html_alt(msg: EmailMessage, html: str) -> None:
 
 def _attach(msg: EmailMessage, att: dict[str, Any], max_bytes: int) -> None:
     filename = att.get("filename") or "attachment"
+    encoded = att.get("content_base64")
+    if not isinstance(encoded, str):
+        raise MailError(f"Attachment '{filename}': content_base64 is missing or not text. Pass the file's bytes base64-encoded.")
+    if len(encoded) > 4 * ((max_bytes + 2) // 3):   # longer than the largest allowed file can encode to: refuse before decoding it all
+        raise MailError(f"Attachment '{filename}' is over the limit of {max_bytes} bytes (MAX_ATTACHMENT_BYTES); it was refused before decoding. Send a smaller file.")
     try:
-        data = base64.b64decode(att["content_base64"], validate=False)
+        data = base64.b64decode(encoded, validate=False)
     except Exception as e:  # noqa: BLE001
         raise MailError(f"Attachment '{filename}': invalid base64 ({e}). Pass the file's bytes base64-encoded.") from e
     if len(data) > max_bytes:
