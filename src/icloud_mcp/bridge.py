@@ -48,6 +48,8 @@ OP_MIN_HELPER: dict[str, str] = {
     "maps_travel_time": "0.6.0", "maps_search": "0.6.0",
     "imessage_chats": "0.6.0", "imessage_read": "0.6.0", "imessage_search": "0.6.0", "imessage_send": "0.6.0",
     **{op: "0.7.0" for op in ("health_summary", "health_day", "health_status", "health_refresh")},
+    # 0.9.11: workouts kept from the full Health export, listed by health_workouts
+    "health_workouts": "0.9.11",
     **{op: "0.5.0" for op in ("reminder_list_create", "reminder_list_update", "reminder_list_delete")},
     # 0.8.0: the list-delete preview counts every reminder in the list itself, and the delete checks that count
     **{f"reminder_list_delete.{arg}": "0.8.0" for arg in ("preview", "expected")},
@@ -213,6 +215,8 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
     # Apple Health (ops/health.py on the Mac: daily figures from the owner's iPhone exports, kept in a private store there)
     "health_summary": {"start": ("iso", True, 40), "end": ("iso", False, 40)},
     "health_day": {"date": ("iso", True, 40), "metric": ("str", True, 40)},
+    "health_workouts": {"start": ("iso", False, 40), "end": ("iso", False, 40), "activity": ("str", False, 80),
+                        "limit": ("int", False, 500)},
     "health_status": {},
     "health_refresh": {},
 }
