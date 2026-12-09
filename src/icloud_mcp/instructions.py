@@ -104,8 +104,9 @@ _RULES: list[tuple[str, str, tuple[str, ...]]] = [
     ("HEALTH", "Health figures are the owner's private data: use them only for what the owner asked or a task they set up, and "
                "never put them in a message, mail, note or file for anyone else.", ("health_get_summary",)),
     ("HEALTH", "Check freshness before judging: a day without data, or a heart_rate 'from'/'to' span of minutes, means the Watch "
-               "was off, not that nothing happened. Ask health_refresh_data for current figures; it can take a minute and may not "
-               "arrive if the iPhone is locked.", ("health_get_summary",)),
+               "was off, not that nothing happened.", ("health_get_summary",)),
+    ("HEALTH", "Ask health_refresh_data for current figures; it can take a minute and may not arrive if the iPhone is locked.",
+               ("health_refresh_data",)),
     ("FAILURES", "An error, or 'complete': false with 'not_read', is not an empty inbox or a free calendar: say what could not "
                  "be read, run icloud_check_health once and report it. Repeat a write at most once: after a timeout it may have "
                  "gone through.", ("icloud_check_health",)),

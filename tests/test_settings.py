@@ -161,6 +161,18 @@ async def test_view_only_and_the_server_page(web):  # noqa: F811
         assert '<span class="row-value">https://mcp.example.com</span>' in page and "<form" not in page.split("<main>")[1].split("</main>")[0]
 
 
+async def test_read_only_makes_settings_view_only(web):  # noqa: F811
+    app, mcp, _, _ = web(READ_ONLY="true")
+    async with client(app) as c:
+        token = await signed_in(c)
+        page = (await c.get("/dashboard/settings/mail")).text
+        assert " disabled" in page and 'action="/dashboard/settings/mail"' not in page
+        r = await c.post("/dashboard/settings/mail", headers=SAME, data={"csrf": token, "MAX_RECIPIENTS": "3"})
+        assert r.status_code == 403
+        r = await c.post("/dashboard/settings/restart", headers=SAME, data={"csrf": token})
+        assert r.status_code == 403                                  # restarting to apply settings is a settings change too
+
+
 async def test_settings_can_be_left_out(web):  # noqa: F811
     app, *_ = web(DASHBOARD_SETTINGS="off")
     async with client(app) as c:

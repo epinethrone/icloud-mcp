@@ -3025,23 +3025,26 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - A Full Disk Access message: macOS blocks the helper from that folder; pass the setting on to the owner."""
                 return bridge.call("health_status", {})
 
-            @tool(annotations=_READ)
-            @_guard(lane="mac")
-            def health_refresh_data() -> dict[str, Any]:
-                """Ask the owner's iPhone for a fresh Apple Health export and wait for it, so the next summary or day view includes the latest hours.
+            # A write in everything but name: it runs a command on the Mac and stores the export it
+            # brings back, so it is annotated as one and not registered at all under READ_ONLY.
+            if writable:
+                @tool(annotations=_WRITE)
+                @_guard(lane="mac")
+                def health_refresh_data() -> dict[str, Any]:
+                    """Ask the owner's iPhone for a fresh Apple Health export and wait for it, so the next summary or day view includes the latest hours.
 
-                Use when: current figures matter (today's steps, last night's sleep) and health_get_status shows an old latest_export. Not for reading figures (it returns only freshness; then call health_get_summary or health_get_day) or checking freshness alone (use health_get_status).
-                Parameters: none; the command it runs is set up on the owner's Mac only (health-refresh.json), never sent by the server.
-                Behavior:
-                - No-op when the latest export is under 10 minutes old.
-                - Runs the refresh command at most once per min_minutes (Mac setting, default 10); a repeat inside that window waits for the earlier request.
-                - Waits until the new file lands and stops growing, then stores it: up to about a minute, bounded by the Mac job timeout.
-                - Changes no Health data; safe to repeat.
-                Returns: {refreshed, freshness, reason}; freshness as in health_get_status.
-                - refreshed=false reasons: export already recent, refresh not set up on the Mac, command failed, or iPhone sent nothing in time (locked or offline).
-                - Figures then come from the latest export: tell the owner how old they are.
-                Errors: an offline or slow Mac helper: run icloud_get_helper_status and tell the owner instead of retrying."""
-                return bridge.call("health_refresh", {})
+                    Use when: current figures matter (today's steps, last night's sleep) and health_get_status shows an old latest_export. Not for reading figures (it returns only freshness; then call health_get_summary or health_get_day) or checking freshness alone (use health_get_status).
+                    Parameters: none; the command it runs is set up on the owner's Mac only (health-refresh.json), never sent by the server.
+                    Behavior:
+                    - No-op when the latest export is under 10 minutes old.
+                    - Runs the refresh command at most once per min_minutes (Mac setting, default 10); a repeat inside that window waits for the earlier request.
+                    - Waits until the new file lands and stops growing, then stores it: up to about a minute, bounded by the Mac job timeout.
+                    - Changes no Health data; safe to repeat. It does run a command on the Mac and write the export, so it counts as a write: not available when the server runs READ_ONLY.
+                    Returns: {refreshed, freshness, reason}; freshness as in health_get_status.
+                    - refreshed=false reasons: export already recent, refresh not set up on the Mac, command failed, or iPhone sent nothing in time (locked or offline).
+                    - Figures then come from the latest export: tell the owner how old they are.
+                    Errors: an offline or slow Mac helper: run icloud_get_helper_status and tell the owner instead of retrying."""
+                    return bridge.call("health_refresh", {})
 
         if s.enable_imessage:
             messages = IMessageService(s, bridge, contacts if s.enable_contacts else None)

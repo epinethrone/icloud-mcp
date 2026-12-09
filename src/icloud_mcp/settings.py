@@ -326,7 +326,7 @@ def register_settings(d: Any, mcp: Any, s: Settings) -> None:
     from . import dashboard as D
 
     store = SettingsStore(s.data_dir)
-    editable = s.dashboard_settings == "edit"
+    editable = s.dashboard_settings == "edit" and not s.read_only   # READ_ONLY restrains the dashboard too: settings can be viewed, never changed
     d.extra_nav.append(("settings", "Settings", "/dashboard/settings"))
     started_with = dict(s.settings_active and store.read() or {})
     state = {"restart_needed": False}
@@ -610,6 +610,8 @@ def register_settings(d: Any, mcp: Any, s: Settings) -> None:
         if isinstance(got, Response):
             return got
         rec = got[1]
+        if not editable:
+            return d.message(rec, "Not allowed", "These settings cannot be changed here.", 403)
         d.audit.record("server.restart", actor="owner", via=rec.get("via", ""), summary="Restarted the server to apply settings")
         log.warning("Owner asked for a restart from the dashboard")
         threading.Timer(0.7, d.exit_fn).start()           # after the page has gone out; Docker or launchd starts it again
