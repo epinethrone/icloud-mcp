@@ -230,3 +230,80 @@ def test_when_even_the_restore_loses_it_the_error_says_so():
     note = dict(ATT_NOTE, dropAtt=True)
     (r,) = run_cases([_att_case("bread", note=note)])
     assert not r["ok"] and "may have lost an attachment" in r["error"]
+
+
+SECTION_BODY = ("<h1>Doc</h1>\n<div>intro</div>\n<h2>Alpha</h2>\n<div>a1</div>\n<div>a2</div>\n"
+                "<h2>Beta</h2>\n<div>b1</div>")
+
+
+def _section_args(**kw):
+    args = {"id": "i", "title": "Doc", "expected_hash": "CURRENT_MD", "text": "fresh",
+            "mode": "section", "format": "markdown", "heading": "Alpha"}
+    args.update(kw)
+    return args
+
+
+def test_a_section_replace_rewrites_only_that_section_byte_for_byte():
+    note = {"name": "Doc", "body": SECTION_BODY, "plain": "Doc\nintro\nAlpha\na1\na2\nBeta\nb1"}
+    (r,) = run_cases([{"note": note, "args": _section_args()}])
+    assert r["ok"], r
+    assert r["body"] == ("<h1>Doc</h1>\n<div>intro</div>\n<h2>Alpha</h2>\n<div>fresh</div>"
+                          "<h2>Beta</h2>\n<div>b1</div>")
+    # Everything before the section and from the next heading on is the original, untouched.
+    assert r["body"].startswith("<h1>Doc</h1>\n<div>intro</div>\n<h2>Alpha</h2>\n")
+    assert r["body"].endswith("<h2>Beta</h2>\n<div>b1</div>")
+    assert r["result"]["heading"] == "Alpha" and r["result"]["mode"] == "section"
+
+
+def test_a_section_insert_keeps_the_old_body_and_adds_at_the_sections_end():
+    note = {"name": "Doc", "body": SECTION_BODY, "plain": "Doc\nintro\nAlpha\na1\na2\nBeta\nb1"}
+    (r,) = run_cases([{"note": note, "args": _section_args(section_action="insert")}])
+    assert r["ok"], r
+    assert r["body"] == ("<h1>Doc</h1>\n<div>intro</div>\n<h2>Alpha</h2>\n<div>a1</div>\n<div>a2</div>\n"
+                          "<div>fresh</div><h2>Beta</h2>\n<div>b1</div>")
+
+
+def test_a_section_edit_can_empty_a_section_and_miss_no_other():
+    note = {"name": "Doc", "body": SECTION_BODY, "plain": "Doc\nintro\nAlpha\na1\na2\nBeta\nb1"}
+    (r,) = run_cases([{"note": note, "args": _section_args(text="", heading="Beta")}])
+    assert r["ok"], r
+    assert r["body"] == "<h1>Doc</h1>\n<div>intro</div>\n<h2>Alpha</h2>\n<div>a1</div>\n<div>a2</div>\n<h2>Beta</h2>\n"
+
+
+@pytest.mark.parametrize("args, message", [
+    (_section_args(heading="Gamma"), "no section headed"),
+    (_section_args(format="plain"), "markdown"),
+    (_section_args(section_action="move"), "section_action"),
+    (_section_args(heading="Doc"), "no section headed"),
+])
+def test_section_refusals_change_nothing(args, message):
+    note = {"name": "Doc", "body": SECTION_BODY, "plain": "Doc\nintro\nAlpha\na1\na2\nBeta\nb1"}
+    if args.get("format") == "plain":
+        args["expected_hash"] = "CURRENT"
+    (r,) = run_cases([{"note": note, "args": args}])
+    assert not r["ok"] and message in r["error"] and r["body"] == SECTION_BODY
+
+
+def test_a_section_replace_hands_the_bridge_the_whole_checklist_in_order():
+    body = ("<h1>Doc</h1>\n<h2>Alpha</h2>\n<ul><li>one</li><li>two</li></ul>\n"
+            "<h2>Beta</h2>\n<ul><li>three</li></ul>")
+    ck = [{"text": "one", "checklist": True, "done": False, "todo": "t1"},
+          {"text": "two", "checklist": True, "done": True, "todo": "t2"},
+          {"text": "three", "checklist": True, "done": False, "todo": "t3"}]
+    args = _section_args(text="- [ ] fresh item", expected_hash="CURRENT_MD_CK", checklist_current=ck)
+    (r,) = run_cases([{"note": {"name": "Doc", "body": body, "plain": "Doc\nAlpha\none\ntwo\nBeta\nthree"}, "args": args}])
+    assert r["ok"], r
+    assert r["result"]["bridge_apply"] == [{"text": "fresh item", "done": False}, {"text": "three", "done": False}]
+    assert r["result"]["checklist_old"] == [{"text": "one", "done": False}, {"text": "two", "done": True}, {"text": "three", "done": False}]
+
+
+def test_a_section_keeps_its_attachment_where_the_attachment_line_stands():
+    block = '<div><object type="image/png"></object><br></div>'
+    body = "<h1>Doc</h1>\n<h2>Alpha</h2>\n<div>a1</div>\n" + block + "\n<h2>Beta</h2>\n<div>b1</div>"
+    note = {"name": "Doc", "body": body, "plain": "Doc\nAlpha\na1\nBeta\nb1", "att": 1}
+    (r,) = run_cases([{"note": note, "args": _section_args(text="fresh\n\n[attachment]")}])
+    assert r["ok"], r
+    assert block in r["body"] and r["body"].index(block) > r["body"].index("fresh")
+    assert r["body"].endswith("<h2>Beta</h2>\n<div>b1</div>")
+    (r2,) = run_cases([{"note": note, "args": _section_args(text="fresh")}])
+    assert not r2["ok"] and "attachment" in r2["error"] and r2["body"] == body

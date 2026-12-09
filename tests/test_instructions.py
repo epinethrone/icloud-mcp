@@ -12,7 +12,7 @@ from icloud_mcp import instructions as instr_mod
 from icloud_mcp.config import Settings
 from icloud_mcp.server import apply_tool_filter, create_server
 
-CAP = 10650   # 0.12.1: the WHICH TOOL map (about 2,600 characters with every area on) is worth its context; raised for the section and subtask tools (helper 0.9.6)
+CAP = 12100   # 0.12.1: the WHICH TOOL map (about 2,600 characters with every area on) is worth its context; raised for the notes depth tools (helper 0.9.6) and the section and subtask tools (helper 0.9.7)
 
 
 @pytest.fixture
@@ -131,7 +131,7 @@ def test_the_tool_map_names_every_tool_and_only_real_ones(monkeypatch, tmp_path)
     named = set(re.findall(r"\b(?:mail|calendar|contacts|reminders|notes|drive|maps|imessage|health|shortcuts|icloud)_[a-z_]+", text)) - {"calendar_event"}
     assert tools <= set(re.findall(r"\b[a-z]+_[a-z_]+", tool_map)), sorted(tools - set(re.findall(r"\b[a-z]+_[a-z_]+", tool_map)))
     assert named <= tools, sorted(named - tools)
-    assert len(tool_map) < 3500                                       # a map, not a manual
+    assert len(tool_map) < 3600                                       # a map, not a manual; raised for the notes depth and reminders sections lines
 
 
 def test_the_tool_map_shrinks_with_the_tool_set(monkeypatch, tmp_path):

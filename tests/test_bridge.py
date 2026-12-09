@@ -60,6 +60,8 @@ def test_the_real_operation_table_is_exactly_the_reminders_notes_and_drive_opera
                                    "note_folders", "notes_list", "note_read", "note_create", "note_delete",
                                    "note_folder_create", "note_move", "note_update", "note_checklist_restore",
                                    "note_attachments", "note_attachment_data", "note_attachment_add",
+                                   "note_meta", "note_set_pinned", "note_tag_add", "note_tag_remove",
+                                   "note_tags", "notes_by_tag", "note_smart_folders", "note_smart_folder_create",
                                    "drive_list", "drive_search", "drive_search_content", "drive_info", "drive_read", "drive_get_file", "drive_write", "drive_mkdir", "drive_move", "drive_trash", "shortcut_run",
                                    "maps_travel_time", "maps_search", "imessage_chats", "imessage_read", "imessage_search", "imessage_send",
                                        "health_summary", "health_day", "health_status", "health_refresh"}

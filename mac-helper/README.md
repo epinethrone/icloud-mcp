@@ -126,7 +126,7 @@ it is never run automatically.
   (`completed=only` or `all`). Since 0.5.0: repeat rules (daily or coarser), extra alerts, and creating, renaming and deleting lists.
 * The Reminders program is rebuilt only when its source changes, and the same source always gives the same program, so reinstalling
   keeps the Reminders permission. The JXA Reminders scripts in `ops/` are no longer run; they stay as reference for things EventKit
-  cannot do (tags, attachments). Sections and subtasks also have no EventKit API; since 0.9.6 the Reminders program does them through
+  cannot do (tags, attachments). Sections and subtasks also have no EventKit API; since 0.9.7 the Reminders program does them through
   the private ReminderKit framework, guarded so a changed private API fails those operations with a clear message instead of
   corrupting anything, and saved section memberships are read from the membership record ReminderKit stores on each list (read-only).
 * `SHA256SUMS` in the package covers **source only**, including `eventkit/reminders-eventkit.swift` and `eventkit/Info.plist`. That is
