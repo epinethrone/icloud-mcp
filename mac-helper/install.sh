@@ -147,11 +147,40 @@ else
   fi
 fi
 
+
+# Photos (read-only) goes through PhotoKit. The program is built HERE from photos/, like the Reminders one: its Info.plist is
+# embedded into the binary and the ad-hoc signature carries the same bundle id; without that embedded usage string macOS never
+# shows the Photos prompt at all. An ad-hoc grant is tied to the exact build, so the program is rebuilt only when its source,
+# its Info.plist or the compiler changes, and a reinstall keeps the permission already given.
+PH_ID="local.icloud-mac-helper.photos"
+PH_SRC="$HERE/photos/photos-cli.swift"
+PH_PLIST="$HERE/photos/Info.plist"
+PH_BIN="$DEST/bin/photos-cli"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PH_PLIST")" = "$PH_ID" ] || { echo "photos/Info.plist must carry the bundle id $PH_ID" >&2; exit 1; }
+PH_STAMP="$( { shasum -a 256 "$PH_SRC" "$PH_PLIST" | cut -d' ' -f1; xcrun --sdk macosx swiftc --version 2>&1 | head -1; } | shasum -a 256 | cut -d' ' -f1)"
+if [ -x "$PH_BIN" ] && [ "$(cat "$DEST/bin/.photos-build-stamp" 2>/dev/null)" = "$PH_STAMP" ] && codesign --verify "$PH_BIN" 2>/dev/null; then
+  echo "Keeping the Photos program already built from this exact source (so it keeps its Photos permission)."
+else
+  echo "Building the Photos program (PhotoKit)..."
+  TMP_DIR="$(mktemp -d "$DEST/bin/.build.XXXXXX")"
+  if ! xcrun --sdk macosx swiftc -O "$PH_SRC" -o "$TMP_DIR/photos-cli" -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$PH_PLIST" \
+       || ! codesign --force --sign - --identifier "$PH_ID" "$TMP_DIR/photos-cli"; then
+    # Photos is optional (ENABLE_PHOTOS) and nothing else depends on it: warn and carry on so the rest still installs.
+    rm -rf "$TMP_DIR"; echo "Warning: building the Photos program failed (see above); Photos tools will not work. Continuing without it." >&2
+  else
+    chmod 755 "$TMP_DIR/photos-cli"
+    mv -f "$TMP_DIR/photos-cli" "$PH_BIN"
+    rm -rf "$TMP_DIR"
+    echo "$PH_STAMP" > "$DEST/bin/.photos-build-stamp"
+  fi
+fi
+
 echo
 echo "Running the self-test. It runs through launchd exactly like the background service, so the permissions you grant now land on the"
 echo "service and not on Terminal. macOS may ask:"
 echo "  - \"iCloud Mac Helper (Reminders)\" would like full access to your Reminders: click Allow (the self-test waits 30 seconds for it)."
 echo "  - the first time Notes is used, whether python3 may control Notes: click Allow if you use Notes."
+echo "  - \"iCloud Mac Helper (Photos)\" would like to access your Photos library: click Allow if you use Photos (read-only)."
 if ! ICLOUD_MAC_HELPER_PYTHON="$PY" "$PY" "$DEST/icloud_mac_helper.py" --selftest; then
   echo
   echo "The self-test reported a problem (see the JSON above)."
@@ -193,3 +222,4 @@ echo "  Uninstall:  $HERE/uninstall.sh"
 echo "If Reminders requests are refused: System Settings > Privacy & Security > Reminders, enable \"iCloud Mac Helper (Reminders)\","
 echo "then check again with: $PY \"$DEST/icloud_mac_helper.py\" --selftest"
 echo "If Notes requests are refused: System Settings > Privacy & Security > Automation, enable Notes for python3."
+echo "If Photos requests are refused: System Settings > Privacy & Security > Photos, enable \"iCloud Mac Helper (Photos)\"."

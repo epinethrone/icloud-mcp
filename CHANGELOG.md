@@ -5,6 +5,20 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Mac helper 0.9.9: Photos, read-only.** Four new tools behind `ENABLE_PHOTOS`: `photos_search_photos` (by date range,
+  place, file name, favorites or media type, newest first, optionally inside one album), `photos_list_albums` (the owner's
+  albums, the smart albums Photos keeps and folders, each with its count), `photos_get_photo` (one photo's metadata: date,
+  place, dimensions, file type and size, the albums holding it) and `photos_get_photo_data` (the image itself,
+  base64-encoded, as the original file up to 7 MiB or a `preview` JPEG at most 1024 px on its long side; a larger original
+  is refused with its size, never cut short). A new helper program (`bin/photos-cli`, built by the installer from
+  `mac-helper/photos/`) does the work through PhotoKit, with an embedded `NSPhotoLibraryUsageDescription` and the bundle id
+  `local.icloud-mac-helper.photos`, so the first use asks for Photos access like the Reminders program does; a limited
+  grant works too. Read-only means read-only: the program only ever fetches, and neither the helper's nor the server's
+  operation table has a Photos write. Two limits are stated rather than hidden: PhotoKit on macOS exposes neither people's
+  names nor the keywords typed in the Photos app to any program, so `keyword` matches file names and a `person` search is
+  refused with that explanation; and place search reverse-geocodes each located photo's coordinates on the Mac, capped at
+  300 photos per search.
+
 - **Mac helper 0.9.8: the rest of Reminders — flagged and Urgent reminders, pinned and Groceries lists, smart
   lists, templates and attachments.** New tools `reminders_update_flagged` and `reminders_update_urgent`
   (the flag and the macOS 26 Urgent state; `reminders_list_reminders` now shows both), `reminders_update_list_pinned`

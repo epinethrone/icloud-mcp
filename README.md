@@ -470,6 +470,18 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 </details>
 
 <details>
+<summary><b>Photos</b> &nbsp;·&nbsp; 4 tools, with the Mac helper, read-only</summary>
+
+`photos_search_photos`, `photos_list_albums`, `photos_get_photo`, `photos_get_photo_data`
+
+- Search the library by date range, place (matched against each photo's recorded location, reverse-geocoded on the Mac), file name, favorites or media type, newest first; list albums (your own, the smart albums Photos keeps, and folders) with their counts; read one photo's metadata (date, place, dimensions, file type and size, albums); and fetch one photo's image data base64-encoded, as the original file (up to 7 MiB) or a `preview` JPEG rendition at most 1024 px on its long side.
+- Read-only means read-only: the Photos program only ever fetches. There is no create, edit or delete operation for Photos anywhere in the helper or the server.
+- Two honest limits, stated rather than papered over: PhotoKit on macOS does not expose people's names or the keywords typed in the Photos app to any program, so `photos_search_photos` matches `keyword` against file names, and a `person` search is refused with that explanation instead of returning wrong results.
+- Runs through PhotoKit on the Mac (`bin/photos-cli`, built by the installer with an embedded usage string; the ad-hoc signature carries the bundle id `local.icloud-mac-helper.photos`). The first use asks for Photos access; grant it in System Settings > Privacy & Security > Photos. A limited grant works too: the tools then see only the photos the owner picked. Turn it on with `ENABLE_PHOTOS=true`.
+
+</details>
+
+<details>
 <summary><b>Messages</b> &nbsp;·&nbsp; 4 tools, with the Mac helper</summary>
 
 `imessage_list_chats`, `imessage_read_chat`, `imessage_search_messages`, `imessage_send_message` (off by default)
@@ -556,7 +568,7 @@ Apple only exposes Reminders, Notes, iCloud Drive, Apple Maps, your Messages his
 - **Pinned and authenticated.** TLS with a self-signed certificate the helper pins by fingerprint, plus a bearer token.
 - **Honest when it's off.** It works while your Mac is on and reachable (home network or VPN). When it isn't, the tools say so.
 
-Enable it in `.env` with any of `ENABLE_REMINDERS=true`, `ENABLE_NOTES=true`, `ENABLE_DRIVE=true`, `ENABLE_MAPS=true`, `ENABLE_IMESSAGE=true` and `ENABLE_HEALTH=true`, a `BRIDGE_TOKEN` of at least 32 random characters, and `BRIDGE_BIND` set to the address the Mac reaches the server on. The server logs the certificate fingerprint for the installer, and also writes it to `bridge_fingerprint.txt` in its data folder. Then follow the [Mac helper guide](https://github.com/epinethrone/icloud-mcp/blob/main/mac-helper/README.md).
+Enable it in `.env` with any of `ENABLE_REMINDERS=true`, `ENABLE_NOTES=true`, `ENABLE_DRIVE=true`, `ENABLE_MAPS=true`, `ENABLE_PHOTOS=true`, `ENABLE_IMESSAGE=true` and `ENABLE_HEALTH=true`, a `BRIDGE_TOKEN` of at least 32 random characters, and `BRIDGE_BIND` set to the address the Mac reaches the server on. The server logs the certificate fingerprint for the installer, and also writes it to `bridge_fingerprint.txt` in its data folder. Then follow the [Mac helper guide](https://github.com/epinethrone/icloud-mcp/blob/main/mac-helper/README.md).
 
 **Shortcuts, allowlisted twice.** To let the assistant run some of your Shortcuts (`shortcuts_list_shortcuts`, `shortcuts_run_shortcut`), list their exact names in `SHORTCUTS_ALLOW` on the server **and**, one per line, in `~/Library/Application Support/icloud-mac-helper/shortcuts-allow.txt` on the Mac. A name must be on both lists, so a compromised server can never run a shortcut you did not allow at the Mac itself. Apple's `shortcuts` command runs it, with optional text input, and its text output comes back. The tools do not exist without an allowlist or on a read-only server.
 
@@ -583,7 +595,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `CARDDAV_URL`, `CARDDAV_USERNAME` | `https://contacts.icloud.com`, username | CardDAV |
 | `DEFAULT_TIMEZONE`, `DEFAULT_CALENDAR` | `UTC`, auto | Timezone for times without an offset (an IANA name such as `Europe/Amsterdam`); calendar for new events (else "Calendar" or "Home", else the first) |
 | `ENABLE_MAIL`, `ENABLE_CALENDAR`, `ENABLE_CONTACTS` | true | Switch whole areas off |
-| `ENABLE_REMINDERS`, `ENABLE_NOTES`, `ENABLE_DRIVE`, `ENABLE_MAPS` | false | Areas that go through the Mac helper (need `BRIDGE_TOKEN`); Maps is Apple Maps travel times and place search |
+| `ENABLE_REMINDERS`, `ENABLE_NOTES`, `ENABLE_DRIVE`, `ENABLE_MAPS`, `ENABLE_PHOTOS` | false | Areas that go through the Mac helper (need `BRIDGE_TOKEN`); Maps is Apple Maps travel times and place search; Photos is the Photos library, read-only |
 | `ENABLE_IMESSAGE` | false | Read and search your own iMessage and SMS history through the Mac helper |
 | `ENABLE_HEALTH` | false | Daily Apple Health figures from your iPhone's exports, through the Mac helper |
 | `IMESSAGE_HIDDEN_CHATS`, `IMESSAGE_VISIBLE_CHATS` | empty | Chats never shown to the agent; or, when set, the only ones shown |

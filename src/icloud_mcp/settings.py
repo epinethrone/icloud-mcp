@@ -186,6 +186,7 @@ GROUPS: list[Group] = [
         Spec("ENABLE_NOTES", "Notes", default="false", loosens=_to_true, section="Areas"),
         Spec("ENABLE_DRIVE", "iCloud Drive", default="false", loosens=_to_true, section="Areas"),
         Spec("ENABLE_MAPS", "Maps", default="false", loosens=_to_true, section="Areas"),
+        Spec("ENABLE_PHOTOS", "Photos (read-only)", default="false", loosens=_to_true, section="Areas"),
         Spec("ENABLE_IMESSAGE", "Read Messages", default="false", loosens=_to_true, section="Areas"),
         Spec("ENABLE_HEALTH", "Health", default="false", loosens=_to_true, section="Areas"),
         Spec("IMESSAGE_ALLOW_SEND", "Agents may send iMessages", default="false", loosens=_to_true, section="Messages"),
@@ -200,7 +201,7 @@ GROUPS: list[Group] = [
         Spec("SHORTCUTS_ALLOW", "Shortcuts agents may run", "list", "Exact names; the Mac keeps its own list too.", loosens=_changed, section="Shortcuts and timing"),
         Spec("BRIDGE_JOB_TIMEOUT_SECONDS", "Wait for the Mac", "int", default="60", min=5, max=600, unit_label="seconds", section="Shortcuts and timing"),
     ], needs_bridge=True, summary=lambda v: (", ".join(n for n, k in (("Reminders", "ENABLE_REMINDERS"), ("Notes", "ENABLE_NOTES"),
-                                                                       ("Drive", "ENABLE_DRIVE"), ("Maps", "ENABLE_MAPS"),
+                                                                       ("Drive", "ENABLE_DRIVE"), ("Maps", "ENABLE_MAPS"), ("Photos", "ENABLE_PHOTOS"),
                                                                        ("Messages", "ENABLE_IMESSAGE"), ("Health", "ENABLE_HEALTH"))
                                                     if _on(v(k))) or "Nothing") + " on"),
     Group("safety", "Safety", "Switches that limit everything at once.", [

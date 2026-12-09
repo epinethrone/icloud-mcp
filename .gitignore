@@ -35,6 +35,9 @@
 !mac-helper/pdftext/*.swift
 !mac-helper/maps/
 !mac-helper/maps/*.swift
+!mac-helper/photos/
+!mac-helper/photos/*.swift
+!mac-helper/photos/Info.plist
 !mac-helper/eventkit/
 !mac-helper/eventkit/*.swift
 !mac-helper/eventkit/Info.plist

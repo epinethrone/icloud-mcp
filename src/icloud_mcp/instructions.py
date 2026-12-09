@@ -159,13 +159,15 @@ _TOOL_MAP: list[tuple[str, list[str]]] = [
                "drive_read_file / drive_get_file", "drive_write_file / drive_create_folder",
                "drive_move_item / drive_trash_item"]),
     ("Travel and places", ["maps_get_travel_time", "maps_search_places"]),
+    ("Photos", ["photos_search_photos (by date, place or file name), then photos_get_photo", "photos_list_albums",
+                "photos_get_photo_data (the image itself)"]),
     ("Messages", ["imessage_search_messages", "imessage_list_chats, then imessage_read_chat", "imessage_send_message"]),
     ("Health", ["health_get_summary", "health_get_day", "health_get_status",
                 "health_refresh_data"]),
     ("Shortcuts", ["shortcuts_list_shortcuts, then shortcuts_run_shortcut"]),
     ("Something fails", ["icloud_check_health", "icloud_get_helper_status"]),
 ]
-_TOOL_NAME = re.compile(r"\b(?:mail|calendar|contacts|reminders|notes|drive|maps|imessage|health|shortcuts|icloud)_[a-z_]+")
+_TOOL_NAME = re.compile(r"\b(?:mail|calendar|contacts|reminders|notes|drive|maps|photos|imessage|health|shortcuts|icloud)_[a-z_]+")
 
 
 def _tool_map(ok) -> str:
@@ -223,7 +225,7 @@ def _area_on(s: Settings, tool: str) -> bool:
     """Before the tools are registered: whether a tool's area is on (the finer switches are applied at registration)."""
     area = tool.split("_", 1)[0]
     return {"mail": s.enable_mail, "calendar": s.enable_calendar, "contacts": s.enable_contacts, "reminders": s.enable_reminders,
-            "notes": s.enable_notes, "drive": s.enable_drive, "maps": s.enable_maps, "imessage": s.enable_imessage,
+            "notes": s.enable_notes, "drive": s.enable_drive, "maps": s.enable_maps, "photos": s.enable_photos, "imessage": s.enable_imessage,
             "health": s.enable_health, "shortcuts": bool(s.shortcuts_allow), "icloud": True}.get(area, False)
 
 
@@ -269,7 +271,7 @@ def build_instructions(s: Settings, tools: set[str] | frozenset[str] | None = No
               else ("with " + _LOOKUP_MAIL if by_mail else "by asking the owner for it"))
     areas = [a for a, on in (("Mail", s.enable_mail), ("Calendar", s.enable_calendar), ("Contacts", s.enable_contacts),
                              ("Reminders", s.enable_reminders), ("Notes", s.enable_notes), ("iCloud Drive", s.enable_drive),
-                             ("Apple Maps", s.enable_maps), ("Messages", s.enable_imessage),
+                             ("Apple Maps", s.enable_maps), ("Photos", s.enable_photos), ("Messages", s.enable_imessage),
                              ("Apple Health", s.enable_health)) if on]
     off = [a for a, on in (("Reminders", s.enable_reminders), ("Notes", s.enable_notes), ("iCloud Drive", s.enable_drive)) if not on]
     helper = (f" {', '.join(off)}: not enabled here (they need the owner's Mac helper); if asked, say so." if off else "")
