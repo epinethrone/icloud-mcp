@@ -9,7 +9,7 @@
 Mail, Calendar, Contacts, Reminders, Notes, iCloud Drive, Maps, Messages, Health and Photos.<br>
 For Claude, Codex, ChatGPT or any MCP client. It asks before anything leaves.
 
-<sub>126 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
+<sub>127 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
 
 <br>
 
@@ -55,7 +55,7 @@ Plus a health check that tests every service in one call.
 <tr>
 <td width="33%" valign="top"><img src="assets/icons/maps.svg" alt="" width="46"><br><b>Maps</b> · 2 tools<br>Travel times by bike, car, foot or transit. Find places.<br><sub>WITH THE MAC HELPER</sub></td>
 <td width="33%" valign="top"><img src="assets/icons/messages.svg" alt="" width="46"><br><b>Messages</b> · 3 tools<br>Read and search your chats. Sending is a fourth tool, only when you turn it on, and waits for your OK.<br><sub>WITH THE MAC HELPER</sub></td>
-<td width="33%" valign="top"><img src="assets/icons/health.svg" alt="" width="46"><br><b>Health</b> · 4 tools<br>Sleep, steps and heart rate per day, from your iPhone.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/health.svg" alt="" width="46"><br><b>Health</b> · 5 tools<br>Sleep, steps, heart rate and workouts, from your iPhone.<br><sub>WITH THE MAC HELPER</sub></td>
 </tr>
 <tr>
 <td width="33%" valign="top"><img src="assets/icons/shortcuts.svg" alt="" width="46"><br><b>Shortcuts</b> · 2 tools<br>Run only the shortcuts you allow, listed twice.<br><sub>WITH THE MAC HELPER</sub></td>
@@ -352,7 +352,7 @@ Most clients can also ask you before a tool runs (in Claude, "ask before use" pe
 
 ## Tools
 
-**126 tools** at most. 50 for Mail, Calendar, Contacts, the clock and the health check, 73 more with the optional Mac helper (Photos among them), and 2 for Shortcuts you allowlist. Turning on iMessage sending adds one more. Open a section for the details.
+**127 tools** at most. 50 for Mail, Calendar, Contacts, the clock and the health check, 74 more with the optional Mac helper (Photos among them), and 2 for Shortcuts you allowlist. Turning on iMessage sending adds one more. Open a section for the details.
 
 Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). Eleven tools were renamed in 0.7.0 and 36 in 0.12.0 (a verb with no noun, such as `mail_send`) to follow that pattern; `TOOLS` still accepts the old names and logs the new one.
 
@@ -498,13 +498,13 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 </details>
 
 <details>
-<summary><b>Apple Health</b> &nbsp;·&nbsp; 4 tools, with the Mac helper</summary>
+<summary><b>Apple Health</b> &nbsp;·&nbsp; 5 tools, with the Mac helper</summary>
 
-`health_get_summary`, `health_get_day`, `health_get_status`, `health_refresh_data`
+`health_get_summary`, `health_get_day`, `health_list_workouts`, `health_get_status`, `health_refresh_data`
 
 - Daily figures from Apple Health: steps, active energy and distance (with how many hours had data), resting and walking heart rate, HRV, breathing rate, heart rate range, and every sleep with its stages, dated by the day it ended. `health_get_day` gives one day in detail (hourly totals, heart rate readings or the sleep timeline); `health_get_status` says how fresh the data is.
 - A Mac cannot read HealthKit, so the data comes from your iPhone: a Shortcut writes the last two days to iCloud Drive (in the Shortcuts app's own folder, which the Drive tools cannot reach), and the Mac helper keeps it in a private store (`health.sqlite`, mode 600) and answers with figures, never the raw export. Build the shortcut with `python3 mac-helper/health/build_shortcut.py health.shortcut`, sign it with `shortcuts sign --mode anyone`, and run it from an automation such as opening an app you use often (a locked iPhone cannot read Health, so timed runs mostly fail). Each export overlaps the last two days, so one successful run fills any gap; overlapping exports never count twice.
-- Your whole history comes from the Health app's own export (Profile, Export All Health Data): `python3 health.py import export.zip` on the Mac, in the helper's `ops` folder. It is read as a stream; where the iPhone and the Watch both counted the same steps, the larger total per hour counts, not the sum.
+- Your whole history comes from the Health app's own export (Profile, Export All Health Data): `python3 health.py import export.zip` on the Mac, in the helper's `ops` folder. It is read as a stream; where the iPhone and the Watch both counted the same steps, the larger total per hour counts, not the sum. The export's workouts are kept whole — activity, duration, energy burned and distance — and `health_list_workouts` lists them by date range and activity; the Shortcut's daily exports do not carry workouts.
 - A day or metric without data is left out rather than reported as zero, and the agent is told a gap means the Watch was off. The figures are marked private in every result. `health_refresh_data` runs a command you set up on the Mac only (`health-refresh.json`), never one the server sends. Turn it on with `ENABLE_HEALTH=true`.
 
 </details>

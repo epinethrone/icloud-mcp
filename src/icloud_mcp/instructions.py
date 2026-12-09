@@ -163,7 +163,7 @@ _TOOL_MAP: list[tuple[str, list[str]]] = [
     ("Photos", ["photos_search_photos (by date, place or file name), then photos_get_photo", "photos_list_albums",
                 "photos_get_photo_data (the image itself)"]),
     ("Messages", ["imessage_search_messages", "imessage_list_chats, then imessage_read_chat", "imessage_send_message"]),
-    ("Health", ["health_get_summary", "health_get_day", "health_get_status",
+    ("Health", ["health_get_summary", "health_get_day", "health_list_workouts", "health_get_status",
                 "health_refresh_data"]),
     ("Shortcuts", ["shortcuts_list_shortcuts, then shortcuts_run_shortcut"]),
     ("Something fails", ["icloud_check_health", "icloud_get_helper_status"]),

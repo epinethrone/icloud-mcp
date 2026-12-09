@@ -3007,6 +3007,29 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
 
             @tool(annotations=_READ)
             @_guard(lane="mac")
+            def health_list_workouts(
+                start: Annotated[str | None, _d("First day (YYYY-MM-DD); omitted means no lower bound.")] = None,
+                end: Annotated[str | None, _d("Last day (YYYY-MM-DD), inclusive; omitted means no upper bound.")] = None,
+                activity: Annotated[str | None, _d("Only workouts whose activity name contains this, case ignored ('running', 'strength', 'cycling').")] = None,
+                limit: Annotated[int, _d("Max workouts to return (1-500), newest first.")] = 50,
+            ) -> dict[str, Any]:
+                """List the owner's workouts from Apple Health: activity, start, duration, energy burned and distance, newest first.
+
+                Use when: the owner asks what training they did, how often or how long they exercised in a period, or about one workout in particular. Not for daily activity totals (use health_get_summary), one day's detail (use health_get_day), or data freshness (use health_get_status).
+                Parameters:
+                - start and end: YYYY-MM-DD in the phone's local time; either may be omitted for no bound on that side. At most ten years at a time; end before start is refused.
+                - activity: one substring, matched against the activity name (Running, Cycling, TraditionalStrengthTraining, ...) with case ignored.
+                - limit outside 1-500 is clamped; total_matching says how many matched before the limit was applied.
+                Behavior:
+                - Changes nothing in Health; first adds any new iPhone export to the private store on the Mac, so the helper must be online.
+                - Workouts enter the store only from the full Health app export (Export All Health Data) imported on the Mac; the Shortcut's daily exports do not carry workouts. An empty list therefore means no full export covering the range has been imported, or no workout matches.
+                - Sensitive: use only for the owner's own request.
+                Returns: {start, end, count, total_matching, workouts, notice}; each workout is {activity, start, end, duration_minutes, energy, energy_unit, distance, distance_unit, source}, with energy and distance null when the workout recorded neither.
+                Errors: a bad date or range is refused with the reason. Helper offline or older than 0.9.11 ("update the helper"): tell the owner, do not retry."""
+                return {"notice": _health_note, **bridge.call("health_workouts", _given(start=start, end=end, activity=activity, limit=limit))}
+
+            @tool(annotations=_READ)
+            @_guard(lane="mac")
             def health_get_status() -> dict[str, Any]:
                 """Report how current and complete the owner's Apple Health data is: newest iPhone export, latest reading per metric, and how far back history goes.
 

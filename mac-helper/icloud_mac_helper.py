@@ -33,7 +33,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-VERSION = "0.9.10"
+VERSION = "0.9.11"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPS_DIR = os.path.join(HERE, "ops")
 DEFAULT_CONFIG = os.path.expanduser("~/.config/icloud-mac-helper/config.json")
@@ -156,6 +156,8 @@ OPS = {
     # Apple Health (ops/health.py; exports the owner's iPhone writes to the Shortcuts app's iCloud folder, kept in a private store here)
     "health_summary": {"start": ("iso", True, 40), "end": ("iso", False, 40)},
     "health_day": {"date": ("iso", True, 40), "metric": ("str", True, 40)},
+    "health_workouts": {"start": ("iso", False, 40), "end": ("iso", False, 40), "activity": ("str", False, 80),
+                        "limit": ("int", False, 500)},
     "health_status": {},
     "health_refresh": {},
 }
