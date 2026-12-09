@@ -5,6 +5,13 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **READ_ONLY now means it everywhere.** health_refresh_data was annotated as a read, but it runs a
+  command on the Mac and stores the export that comes back, so a read-only server could still make the
+  Mac do work and write files. It is annotated as the write it is and, like the other writes, is not
+  registered under READ_ONLY; the instructions no longer point at it there either. The dashboard
+  settings pages also escaped READ_ONLY: they now render view-only under it, saving, resetting and
+  restarting to apply settings are refused, whatever DASHBOARD_SETTINGS says.
+
 - **Deleting one thing now takes the same two calls as deleting a folder or a list.** `reminders_delete_reminder`,
   `reminders_delete_smart_list`, `reminders_delete_template`, `contacts_delete_contact` and `calendar_delete_event`
   used to delete on the first call. Each now previews first: the call deletes nothing and returns what would go,

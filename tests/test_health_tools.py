@@ -36,6 +36,18 @@ def test_tools_and_instructions_only_when_enabled(s):
     tools, text = names(dataclasses.replace(s, enable_health=False))
     assert not {t for t in tools if t.startswith("health_")} and "HEALTH:" not in text
     assert "icloud_check_health" in tools
+    tools, text = names(dataclasses.replace(s, read_only=True))
+    assert "health_refresh_data" not in tools and "health_get_summary" in tools   # the refresh runs a command on the Mac and stores
+    assert "health_refresh_data" not in text                                       # what it brings back: a write, gone under READ_ONLY
+
+
+def test_the_refresh_is_annotated_as_a_write(s):
+    async def go():
+        mcp, _ = create_server(s)
+        return {t.name: t for t in await mcp.list_tools()}
+    tools = asyncio.run(go())
+    assert tools["health_refresh_data"].annotations.read_only_hint is False
+    assert tools["health_get_summary"].annotations.read_only_hint is True
 
 
 def test_calls_go_to_the_mac_with_exactly_the_given_arguments(s):
