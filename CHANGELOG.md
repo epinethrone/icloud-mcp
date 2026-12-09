@@ -5,6 +5,18 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **README accuracy pass, extended after the helper 0.9.6 to 0.9.9 landings.** Every claim audited against the
+  merged code, with the tool counts taken from the server itself under each configuration: 126 tools at most
+  (50 with no Mac helper areas, 123 with every helper area on including Photos, 2 more for allowlisted
+  Shortcuts, and 1 more when iMessage sending is turned on). Reminders has 29 tools and Notes 20; Photos is
+  described with its `ENABLE_PHOTOS` gate, its read-only nature and its two stated limits (people's names are
+  not exposed to any program, and `keyword` matches file names); Messages has 3 tools by default, sending a
+  fourth that is registered only when it is turned on; `TOOLS=essential` is a core of 21 and `TOOLS` accepts
+  `photos` as an area; the prompts list includes Catch up on my messages; the test count says over 900; the
+  Limits section agrees with the `IMAP_POOL_SIZE` default of 3 and names Photos among the areas that need the
+  Mac; the troubleshooting table covers the Photos permission; the `/outbox` note describes the redirect to
+  the dashboard that 0.13 made; and the version summary mentions 0.13.
+
 - **Mac helper 0.9.9: Photos, read-only.** Four new tools behind `ENABLE_PHOTOS`: `photos_search_photos` (by date range,
   place, file name, favorites or media type, newest first, optionally inside one album), `photos_list_albums` (the owner's
   albums, the smart albums Photos keeps and folders, each with its count), `photos_get_photo` (one photo's metadata: date,

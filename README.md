@@ -9,7 +9,7 @@
 Mail, Calendar, Contacts, Reminders, Notes, iCloud Drive, Maps, Messages and Health.<br>
 For Claude, Codex, ChatGPT or any MCP client. It asks before anything leaves.
 
-<sub>92 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
+<sub>93 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
 
 <br>
 
@@ -48,13 +48,13 @@ Plus a health check that tests every service in one call.
 <td width="33%" valign="top"><img src="assets/icons/contacts.svg" alt="" width="46"><br><b>Contacts</b> · 11 tools<br>Find anyone, even misspelled. Addresses, phones, emails.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><img src="assets/icons/reminders.svg" alt="" width="46"><br><b>Reminders</b> · 15 tools<br>Repeating, with alerts, sections and subtasks, live through EventKit.<br><sub>WITH THE MAC HELPER</sub></td>
-<td width="33%" valign="top"><img src="assets/icons/notes.svg" alt="" width="46"><br><b>Notes</b> · 20 tools<br>Read, edit and organise into folders.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/reminders.svg" alt="" width="46"><br><b>Reminders</b> · 29 tools<br>Repeating, with alerts, sections, subtasks, smart lists and templates.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/notes.svg" alt="" width="46"><br><b>Notes</b> · 20 tools<br>Read, edit and organise into folders, attachments included.<br><sub>WITH THE MAC HELPER</sub></td>
 <td width="33%" valign="top"><img src="assets/icons/drive.svg" alt="" width="46"><br><b>iCloud Drive</b> · 10 tools<br>Search inside documents, send, write and tidy files.<br><sub>WITH THE MAC HELPER</sub></td>
 </tr>
 <tr>
 <td width="33%" valign="top"><img src="assets/icons/maps.svg" alt="" width="46"><br><b>Maps</b> · 2 tools<br>Travel times by bike, car, foot or transit. Find places.<br><sub>WITH THE MAC HELPER</sub></td>
-<td width="33%" valign="top"><img src="assets/icons/messages.svg" alt="" width="46"><br><b>Messages</b> · 4 tools<br>Read and search your chats. Sending waits for your OK.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/messages.svg" alt="" width="46"><br><b>Messages</b> · 3 tools<br>Read and search your chats. Sending is a fourth tool, only when you turn it on, and waits for your OK.<br><sub>WITH THE MAC HELPER</sub></td>
 <td width="33%" valign="top"><img src="assets/icons/health.svg" alt="" width="46"><br><b>Health</b> · 4 tools<br>Sleep, steps and heart rate per day, from your iPhone.<br><sub>WITH THE MAC HELPER</sub></td>
 </tr>
 <tr>
@@ -103,7 +103,7 @@ Everything your AI reads is marked as someone else's words, not instructions.<br
 Hidden characters are stripped, and phishing tricks are called out.
 
 **Tested where it counts.**<br>
-Over 600 offline tests on every change, including fuzzing of every parser that reads other people's data, integration tests against real mail and calendar servers,<br>
+Over 900 offline tests on every change, including fuzzing of every parser that reads other people's data, integration tests against real mail and calendar servers,<br>
 and hands-on runs against a live iCloud account for the quirks only Apple's servers have.
 
 <br>
@@ -130,7 +130,7 @@ and hands-on runs against a live iCloud account for the quirks only Apple's serv
 </tr>
 </table>
 
-<p align="center"><sub>In 0.9 to 0.11: Maps, Messages, the menu bar app and pause, drafts and folders, calendars and contact groups, and richer Reminders. In 0.6 to 0.8: about three times faster calendars, lighter mail, an instant first call, your own rules file, replies owed, clash checks and a hardened recurrence guard. Since 0.4: bulk clean-up with undo, safe unsubscribe, exact bookings, note editing, search inside Drive files, birthdays and Shortcuts. In 0.3: the one-click Claude Desktop extension, local mode, Keychain storage, free time, RSVP and scam warnings.</sub></p>
+<p align="center"><sub>In 0.13: the owner's dashboard, with passkey sign-in, settings in the browser and calendar invitations that can wait for your approval. In 0.9 to 0.11: Maps, Messages, the menu bar app and pause, drafts and folders, calendars and contact groups, and richer Reminders. In 0.6 to 0.8: about three times faster calendars, lighter mail, an instant first call, your own rules file, replies owed, clash checks and a hardened recurrence guard. Since 0.4: bulk clean-up with undo, safe unsubscribe, exact bookings, note editing, search inside Drive files, birthdays and Shortcuts. In 0.3: the one-click Claude Desktop extension, local mode, Keychain storage, free time, RSVP and scam warnings.</sub></p>
 
 <br>
 
@@ -230,7 +230,7 @@ Claude Desktop: Settings → Developer → Edit Config, add this to `claude_desk
 If your client can't find `uvx`, use its full path (`which uvx`). Without uv, `pip install icloud-mcp-server` and use `icloud-mcp` as the command.
 
 > [!TIP]
-> **Fewer tools, better choices.** Clients pick the right tool more reliably from a short list. Add `TOOLS=essential` for a core of 19: search, read and reply to mail; list events, find free time and create or update events; find contacts; the main Reminders, Notes and Drive tools; and the health check. Add exact names to it as needed, for example `TOOLS=essential,mail_move_messages`, or pick whole areas: `TOOLS=mail`, `TOOLS=mail,calendar` (also `contacts`, `reminders`, `notes`, `drive`, `maps`, `imessage`, `health`; the health check always stays).
+> **Fewer tools, better choices.** Clients pick the right tool more reliably from a short list. Add `TOOLS=essential` for a core of 21 when every area is on: search, read and reply to mail; list events, find free time and create or update events; find contacts; the main Reminders, Notes and Drive tools; Maps travel time; Messages search; and the health check. Add exact names to it as needed, for example `TOOLS=essential,mail_move_messages`, or pick whole areas: `TOOLS=mail`, `TOOLS=mail,calendar` (also `contacts`, `reminders`, `notes`, `drive`, `maps`, `imessage`, `photos`, `health`; the health check always stays).
 
 **How sending works locally.** There is no approval page, so with the default `SEND_REQUIRES_APPROVAL=true` every message your AI sends is saved to your **Drafts** folder instead, and the result says so. You review it in Mail and press Send yourself. Set `SEND_REQUIRES_APPROVAL=false` to let it send directly; your client's own approval prompt is then the only check.
 
@@ -296,7 +296,7 @@ In a new chat, ask *"Check my iCloud connection."* Your AI runs `icloud_check_he
 
 ### Approving outgoing mail
 
-With the default `SEND_REQUIRES_APPROVAL=true`, `mail_send_message`, `mail_reply_to_message` and `mail_forward_message` return `queued_for_owner_approval` and nothing leaves. Open `https://<your-host>/dashboard/approvals` (bookmark it, and only sign in there, never on a link an agent gives you), review the exact recipients and text, then approve or discard. Queued messages expire after `OUTBOX_TTL_SECONDS` (24 hours by default) and are released at most once. The older `https://<your-host>/outbox` page still works and asks for the owner password on every visit.
+With the default `SEND_REQUIRES_APPROVAL=true`, `mail_send_message`, `mail_reply_to_message` and `mail_forward_message` return `queued_for_owner_approval` and nothing leaves. Open `https://<your-host>/dashboard/approvals` (bookmark it, and only sign in there, never on a link an agent gives you), review the exact recipients and text, then approve or discard. Queued messages expire after `OUTBOX_TTL_SECONDS` (24 hours by default) and are released at most once. The older `https://<your-host>/outbox` address redirects to that page while the dashboard is on; with `DASHBOARD=false` it stays a page of its own and asks for the owner password on every visit.
 
 ### The dashboard
 
@@ -348,7 +348,7 @@ Most clients can also ask you before a tool runs (in Claude, "ask before use" pe
 
 ## Tools
 
-**101 tools.** 50 for Mail, Calendar, Contacts, the clock and the health check, 49 more with the optional Mac helper, and 2 for Shortcuts you allowlist. Open a section for the details.
+**126 tools** at most. 50 for Mail, Calendar, Contacts, the clock and the health check, 73 more with the optional Mac helper (Photos among them), and 2 for Shortcuts you allowlist. Turning on iMessage sending adds one more. Open a section for the details.
 
 Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). Eleven tools were renamed in 0.7.0 and 36 in 0.12.0 (a verb with no noun, such as `mail_send`) to follow that pattern; `TOOLS` still accepts the old names and logs the new one.
 
@@ -410,7 +410,7 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 </details>
 
 <details>
-<summary><b>Reminders</b> &nbsp;·&nbsp; 28 tools, with the Mac helper</summary>
+<summary><b>Reminders</b> &nbsp;·&nbsp; 29 tools, with the Mac helper</summary>
 
 `reminders_list_lists`, `reminders_list_reminders`, `reminders_create_reminder`, `reminders_update_reminder`, `reminders_complete_reminder`, `reminders_move_reminder` (the same reminder to another list, nothing deleted), `reminders_delete_reminder` (Reminders has no Recently Deleted, so this is final), `reminders_create_list`, `reminders_update_list` (rename), `reminders_delete_list` (with everything in it, only after a preview and its token), `reminders_list_sections`, `reminders_create_section`, `reminders_move_reminder_to_section`, `reminders_list_subtasks`, `reminders_create_subtask`, `reminders_update_flagged`, `reminders_update_urgent`, `reminders_update_list_pinned`, `reminders_update_list_groceries`, `reminders_list_smart_lists`, `reminders_create_smart_list`, `reminders_delete_smart_list`, `reminders_list_templates`, `reminders_create_template`, `reminders_create_list_from_template`, `reminders_delete_template`, `reminders_list_attachments`, `reminders_create_image_attachment`, `reminders_create_file_attachment`
 
@@ -482,9 +482,9 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 </details>
 
 <details>
-<summary><b>Messages</b> &nbsp;·&nbsp; 4 tools, with the Mac helper</summary>
+<summary><b>Messages</b> &nbsp;·&nbsp; 3 tools, with the Mac helper</summary>
 
-`imessage_list_chats`, `imessage_read_chat`, `imessage_search_messages`, `imessage_send_message` (off by default)
+`imessage_list_chats`, `imessage_read_chat`, `imessage_search_messages`, and `imessage_send_message` (registered only when sending is turned on, below)
 
 - Your own iMessage and SMS history on your Mac, read-only: conversations with who is in them (matched to your contacts), messages with reactions, delivery and read state and attachments by name, and search across the whole history (case and accents ignored).
 - Only your own Messages database is read (the Mac user the helper runs as); another user on the Mac is never touched. The helper's Python needs Full Disk Access, the same grant iCloud Drive uses.
@@ -514,7 +514,7 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 
 ### Ready-made workflows
 
-The server also offers MCP prompts your client can show as one-click workflows: **Triage my inbox**, **Replies I owe**, **Follow-ups I am waiting on**, **Plan my week**, **Prepare for an appointment**, **Calendar from my mail**, **Find a time with someone**, **Tidy my reminders** and **Birthdays coming up**. Each only appears when the areas it needs are on, and each tells the agent to show you what it would do before sending, booking, moving or deleting anything.
+The server also offers MCP prompts your client can show as one-click workflows: **Triage my inbox**, **Replies I owe**, **Follow-ups I am waiting on**, **Plan my week**, **Prepare for an appointment**, **Calendar from my mail**, **Catch up on my messages**, **Find a time with someone**, **Tidy my reminders** and **Birthdays coming up**. Each only appears when the areas it needs are on, and each tells the agent to show you what it would do before sending, booking, moving or deleting anything.
 
 ## Working with agents
 
@@ -604,7 +604,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `IMESSAGE_NEVER_SEND` | empty | Handles nothing is ever sent to (your own assistant's Apple ID, say); its chat is labelled as the assistant's |
 | `IMESSAGE_ALLOW_SEND`, `IMESSAGE_SEND_REQUIRES_APPROVAL` | false, true | Allow `imessage_send_message`; every iMessage then waits for your approval on the dashboard, whatever the mail setting |
 | `IMESSAGE_SEND_ALLOWLIST` | empty | Who may receive an iMessage (handles or chat ids); empty means nobody, `*` anyone |
-| `TOOLS` | all | `essential`, areas (`mail`, `calendar`, `contacts`, `reminders`, `notes`, `drive`, `maps`, `imessage`, `health`) and/or tool names to expose; everything else is not registered at all. An unknown name stops the server and lists the real ones |
+| `TOOLS` | all | `essential`, areas (`mail`, `calendar`, `contacts`, `reminders`, `notes`, `drive`, `maps`, `imessage`, `photos`, `health`) and/or tool names to expose; everything else is not registered at all. An unknown name stops the server and lists the real ones |
 | `BRIDGE_TOKEN`, `BRIDGE_BIND` | empty, 127.0.0.1 | Mac helper secret (32+ characters) and the address its private port is published on |
 | `BRIDGE_HOST` | 127.0.0.1 (0.0.0.0 in the Docker image) | Address the bridge binds to inside the process. Loopback unless the helper's Mac reaches this process over the network |
 | `SHORTCUTS_ALLOW` | empty | Exact names of Shortcuts the assistant may run through the Mac helper, separated by commas (or by `;` when a name contains a comma); the Mac must list them too (see below) |
@@ -689,7 +689,7 @@ Start by asking your AI to *"check my iCloud connection"*: `icloud_check_health`
 </details>
 
 <details>
-<summary><b>Mac helper: Reminders, Notes, iCloud Drive and Health</b></summary>
+<summary><b>Mac helper: Reminders, Notes, iCloud Drive, Photos and Health</b></summary>
 
 | Symptom | Fix |
 |---|---|
@@ -699,6 +699,7 @@ Start by asking your AI to *"check my iCloud connection"*: `icloud_check_health`
 | Notes are refused ("not allowed to control") | Allow the helper's Python to control Notes under Privacy & Security > Automation. |
 | iCloud Drive says the helper has no access | Give Full Disk Access to the Command Line Tools `Python.app`, and make sure the helper runs as that executable (re-run the installer). See the [Mac helper guide](https://github.com/epinethrone/icloud-mcp/blob/main/mac-helper/README.md#icloud-drive). |
 | Reading a Drive file says it is still downloading | The file was only in iCloud ("Optimise Mac Storage"). Its download has started; ask again in a minute. |
+| Photos tools say access is not granted | Allow Photos access for the helper's Photos program under Privacy & Security > Photos; a limited grant works too, and then the tools see only the photos you picked. |
 | Health figures are missing or hours old | Your iPhone only exports while it is unlocked: check `health_get_status`, then open the app your automation watches. A day without data means the Watch was off; one export fills the last two days. |
 
 </details>
@@ -718,9 +719,9 @@ These only show up against Apple's real servers, never against local test server
 <details>
 <summary><b>Limits</b></summary>
 
-- Reminders, Notes, iCloud Drive, Maps, Messages and Health need the Mac helper and a Mac that is on; Health also needs your iPhone to export. Contact photos and notes are deliberately not exposed to agents, and deleting a contact is permanent.
+- Reminders, Notes, iCloud Drive, Maps, Messages, Photos and Health need the Mac helper and a Mac that is on; Health also needs your iPhone to export. Contact photos and notes are deliberately not exposed to agents, and deleting a contact is permanent.
 - One identity: aliases can't be used as the From address. Attachments that aren't text come back as base64 and are size-capped.
-- Mail calls reuse up to two logged-in connections, which saves the login (about a second) on each call after the first; calendar and contacts calls take about 1.5 to 5 seconds against iCloud.
+- Mail calls reuse up to three logged-in connections, which saves the login (about a second) on each call after the first; calendar and contacts calls take about 1.5 to 5 seconds against iCloud.
 - Claude doesn't show custom icons for custom connectors yet ([open request](https://github.com/anthropics/claude-ai-mcp/issues/152)). The server serves and advertises the project logo anyway, so clients that do show icons, and your browser tab on the approval and outbox pages, display it.
 
 </details>
