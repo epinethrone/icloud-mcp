@@ -9,12 +9,12 @@ import pytest
 from icloud_mcp.config import Settings
 from icloud_mcp.server import create_server, slim_schema
 
-SCHEMA_BUDGET = 57000       # raised for 0.9.0 and 0.10.0 (about 21 new tools), for the notes depth tools (helper 0.9.6), for the reminders sections and extras tools (helpers 0.9.7 and 0.9.8) and for the confirm_token parameter on the five single-item permanent deletes (helper 0.9.10), see docs/PERFORMANCE.md
-LIST_BUDGET = 232000        # the whole tools/list result: the full-description change gave every tool a full description (use, parameters, behavior,
+SCHEMA_BUDGET = 57500       # raised for 0.9.0 and 0.10.0 (about 21 new tools), for the notes depth tools (helper 0.9.6), for the reminders sections and extras tools (helpers 0.9.7 and 0.9.8) and for the confirm_token parameter on the five single-item permanent deletes (helper 0.9.10) and for the calendar import and export tools, see docs/PERFORMANCE.md
+LIST_BUDGET = 234000        # the whole tools/list result: the full-description change gave every tool a full description (use, parameters, behavior,
                             # returns, errors) for agents and registry scoring, 80,000 before; raised for reminders gaining a url, tags and a
                             # location alarm (13 new parameters), for notes gaining two attachment tools, for helper 0.9.6 (notes gaining nine
                             # tools: attach, pin, tags, smart folders and section edits), for the five section and subtask tools (helper 0.9.7),
-                            # and for the fourteen reminders extras tools (helper 0.9.8); see docs/PERFORMANCE.md
+                            # and for the fourteen reminders extras tools (helper 0.9.8), and for the calendar import and export tools; see docs/PERFORMANCE.md
 
 
 @pytest.fixture
@@ -117,7 +117,7 @@ def test_the_safety_sentences_survive(mcp, tool, param, phrase):
 
 # ------------------------------------------------------------------------------------------------ names
 PREFIXES = ("mail", "calendar", "contacts", "reminders", "notes", "drive", "shortcuts", "icloud", "maps", "imessage", "health")
-VERBS = {"append", "check", "complete", "create", "delete", "extract", "find", "forward", "get", "list", "mark", "move", "read",
+VERBS = {"append", "check", "complete", "create", "delete", "export", "extract", "find", "forward", "get", "import", "list", "mark", "move", "read",
          "refresh", "reply", "respond", "run", "search", "send", "trash", "undo", "unsubscribe", "update", "write"}
 
 

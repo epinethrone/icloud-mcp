@@ -136,6 +136,7 @@ _TOOL_MAP: list[tuple[str, list[str]]] = [
     ("Calendar", ["calendar_list_events, calendar_get_event", "calendar_find_free_time",
                   "calendar_create_event", "calendar_update_event / calendar_delete_event",
                   "calendar_move_event", "calendar_respond_to_event",
+                  "calendar_export_events / calendar_import_events",
                   "calendar_list_calendars / calendar_create_calendar / calendar_update_calendar / calendar_delete_calendar"]),
     ("Reminders", ["reminders_list_reminders (by list_name or list_id, or all)",
                    "reminders_list_lists (ids when a name repeats)",
