@@ -407,5 +407,6 @@ every tool on every turn should use `TOOLS` presets (`TOOLS=essential`, `TOOLS=m
 tools a task needs. `LIST_BUDGET` in `tests/test_tool_surface.py` moved from 80,000 to 180,000 bytes accordingly, and to
 183,000 when reminders gained a url, tags and a location alarm, to 188,000 when notes gained the two
 attachment tools (`notes_list_attachments`, `notes_get_attachment`), to 200,000 when notes gained nine
-more with helper 0.9.6 (attaching a file, pinning, tags, smart folders and section edits), and to 208,000 when reminders gained sections and
-subtasks (five new tools, helper 0.9.7).
+more with helper 0.9.6 (attaching a file, pinning, tags, smart folders and section edits), to 208,000 when reminders gained sections and
+subtasks (five new tools, helper 0.9.7), and to BUDGET_TBD when reminders gained the extras (flagged and Urgent states,
+pinned and Groceries lists, smart lists, templates and image attachments: thirteen new tools, helper 0.9.8).

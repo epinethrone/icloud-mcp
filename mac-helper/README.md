@@ -103,6 +103,9 @@ To also prove the write operations on this Mac, run it with `--selftest-write`. 
 `x-apple-reminder://` id), completes and deletes one temporary reminder; creates a temporary list with a repeating reminder
 with alerts, lists it as completed, renames the list and deletes it; creates a section in a temporary list, puts a reminder in it,
 adds a subtask to that reminder, completes the subtask and takes the reminder back out of the section;
+flags and marks Urgent a reminder in a scratch list, pins that list and makes it a Groceries list, saves it as a
+template, creates a list from the template, attaches a 1x1 image to the reminder and reads it back, and creates
+and deletes a smart list;
 and creates and deletes two temporary notes (one plain, one a Markdown checklist that is read back and has an item ticked;
 both named `icloud-mac-helper selftest ...`), removing them even if a step fails. It touches your data, so
 it is never run automatically.

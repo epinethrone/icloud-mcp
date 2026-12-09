@@ -60,6 +60,23 @@ OPS = {
     "reminder_section_set": {"id": ("str", True, 500), "section": ("str", False, 200), "section_id": ("str", False, 200),
                              "clear_section": ("bool", False, 0)},
     "reminder_subtasks": {"id": ("str", True, 500)},
+    "reminder_set_flagged": {"id": ("str", True, 500), "flagged": ("bool", True, 0)},
+    "reminder_set_urgent": {"id": ("str", True, 500), "urgent": ("bool", True, 0)},
+    "reminder_list_set_pinned": {"list": ("str", False, 200), "list_id": ("str", False, 200), "pinned": ("bool", True, 0)},
+    "reminder_list_set_groceries": {"list": ("str", False, 200), "list_id": ("str", False, 200), "groceries": ("bool", True, 0),
+                                    "locale": ("str", False, 40)},
+    "reminder_smart_lists": {},
+    "reminder_smart_list_create": {"name": ("str", True, 200), "match": ("str", False, 3), "tags": ("str", False, 500),
+                                   "priorities": ("str", False, 100), "flagged": ("bool", False, 0)},
+    "reminder_smart_list_delete": {"id": ("str", True, 500)},
+    "reminder_templates": {},
+    "reminder_template_create": {"name": ("str", True, 200), "list": ("str", False, 200), "list_id": ("str", False, 200),
+                                 "include_completed": ("bool", False, 0)},
+    "reminder_template_apply": {"id": ("str", True, 500), "name": ("str", False, 200)},
+    "reminder_template_delete": {"id": ("str", True, 500)},
+    "reminder_attachments": {"id": ("str", True, 500)},
+    "reminder_attachment_add_image": {"id": ("str", True, 500), "filename": ("str", False, 200),
+                                      "image_base64": ("str", True, 7000000)},
     "reminder_subtask_create": {"id": ("str", True, 500), "title": ("str", True, 500), "notes": ("str", False, 20000),
                                 "due": ("iso", False, 40), "priority": ("int", False, 9)},
     "reminder_update": {"id": ("str", True, 500), "title": ("str", False, 500), "notes": ("str", False, 20000), "due": ("iso", False, 40),
@@ -163,7 +180,11 @@ HEALTH_SCRIPT = os.path.join(OPS_DIR, "health.py")
 HEALTH_OPS = frozenset(op for op in OPS if op.startswith("health_"))
 EVENTKIT_OPS = frozenset({"reminder_lists", "reminders_list", "reminder_create", "reminder_update", "reminder_complete", "reminder_delete", "reminder_move",
                           "reminder_list_create", "reminder_list_update", "reminder_list_delete",
-                          "reminder_sections", "reminder_section_create", "reminder_section_set", "reminder_subtasks", "reminder_subtask_create"})
+                          "reminder_sections", "reminder_section_create", "reminder_section_set", "reminder_subtasks", "reminder_subtask_create",
+                          "reminder_set_flagged", "reminder_set_urgent", "reminder_list_set_pinned", "reminder_list_set_groceries",
+                          "reminder_smart_lists", "reminder_smart_list_create", "reminder_smart_list_delete", "reminder_templates",
+                          "reminder_template_create", "reminder_template_apply", "reminder_template_delete", "reminder_attachments",
+                          "reminder_attachment_add_image"})
 REMINDERS_GRANT = 'Full Access to Reminders for "iCloud Mac Helper (Reminders)" (System Settings > Privacy & Security > Reminders)'
 OP_FILES = {
     "note_folders": "note_folders.js", "notes_list": "notes_list.js", "note_read": "note_read.js", "note_create": "note_create.js",
@@ -880,6 +901,69 @@ def selftest_write():
         if lid2:
             ok, r2, e = run_op("reminder_list_delete", {"list_id": lid2, "name": stamp + " sections list", "delete_reminders": True}, 120)
             step("reminder_list_delete (sections cleanup)", ok, None if ok else e)
+
+    # 0.9.7: flagged and Urgent states, a pinned Groceries list, a smart list, a template and an image attachment,
+    # all in scratch lists that are deleted afterwards
+    lid3 = smart_id = template_id = applied_id = None
+    try:
+        ok, lst, e = run_op("reminder_list_create", {"name": stamp + " extras list"}, 120)
+        if step("reminder_list_create (extras)", ok, None if ok else e):
+            lid3 = lst["id"]
+            ok, r, e = run_op("reminder_create", {"title": stamp + " extras", "list_id": lid3}, 120)
+            if step("reminder_create (extras)", ok, None if ok else e):
+                rid3 = r["id"]
+                ok, r2, e = run_op("reminder_set_flagged", {"id": rid3, "flagged": True}, 120)
+                step("reminder_set_flagged", ok and r2.get("flagged") is True, None if ok else e)
+                ok, r2, e = run_op("reminder_set_urgent", {"id": rid3, "urgent": True}, 120)
+                step("reminder_set_urgent", ok and r2.get("urgent") is True, None if ok else e)
+                ok, r2, e = run_op("reminder_set_flagged", {"id": rid3, "flagged": False}, 120)
+                step("reminder_set_flagged clears", ok and r2.get("flagged") is False, None if ok else e)
+                png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=")
+                ok, r2, e = run_op("reminder_attachment_add_image", {"id": rid3, "filename": "selftest.png", "image_base64": png}, 120)
+                if step("reminder_attachment_add_image", ok and r2.get("width") == 1 and r2.get("height") == 1, None if ok else e):
+                    ok, r2, e = run_op("reminder_attachments", {"id": rid3}, 120)
+                    step("reminder_attachments reads it back",
+                         ok and any(a.get("filename") == "selftest.png" for a in r2.get("attachments", [])), None if ok else e)
+            ok, r2, e = run_op("reminder_list_set_pinned", {"list_id": lid3, "pinned": True}, 120)
+            if step("reminder_list_set_pinned", ok and r2.get("pinned") is True, None if ok else e):
+                ok, lists, e = run_op("reminder_lists", {}, 120)
+                step("reminder_lists shows the pin",
+                     ok and any(x["id"] == lid3 and x.get("pinned") is True for x in lists), None if ok else e)
+            ok, r2, e = run_op("reminder_list_set_groceries", {"list_id": lid3, "groceries": True, "locale": "en_GB"}, 120)
+            if step("reminder_list_set_groceries", ok and r2.get("groceries") is True, None if ok else e):
+                ok, lists, e = run_op("reminder_lists", {}, 120)
+                step("reminder_lists shows groceries",
+                     ok and any(x["id"] == lid3 and x.get("groceries") is True for x in lists), None if ok else e)
+            ok, tpl, e = run_op("reminder_template_create", {"name": stamp + " template", "list_id": lid3}, 120)
+            if step("reminder_template_create", ok and tpl.get("name") == stamp + " template", None if ok else e):
+                template_id = tpl["id"]
+                ok, tpls, e = run_op("reminder_templates", {}, 120)
+                step("reminder_templates reads it back",
+                     ok and any(x["id"] == template_id for x in tpls.get("templates", [])), None if ok else e)
+                ok, applied, e = run_op("reminder_template_apply", {"id": template_id, "name": stamp + " applied list"}, 120)
+                if step("reminder_template_apply", ok and bool(applied.get("id")), None if ok else e):
+                    applied_id = applied["id"]
+    finally:
+        if applied_id:
+            ok, r2, e = run_op("reminder_list_delete", {"list_id": applied_id, "name": stamp + " applied list", "delete_reminders": True}, 120)
+            step("reminder_list_delete (applied template cleanup)", ok, None if ok else e)
+        if template_id:
+            ok, r2, e = run_op("reminder_template_delete", {"id": template_id}, 120)
+            step("reminder_template_delete (cleanup)", ok, None if ok else e)
+        if lid3:
+            ok, r2, e = run_op("reminder_list_delete", {"list_id": lid3, "name": stamp + " extras list", "delete_reminders": True}, 120)
+            step("reminder_list_delete (extras cleanup)", ok, None if ok else e)
+    try:
+        ok, smart, e = run_op("reminder_smart_list_create", {"name": stamp + " smart", "tags": "selftest", "match": "all"}, 120)
+        if step("reminder_smart_list_create", ok and smart.get("name") == stamp + " smart", None if ok else e):
+            smart_id = smart["id"]
+            ok, smarts, e = run_op("reminder_smart_lists", {}, 120)
+            step("reminder_smart_lists reads it back",
+                 ok and any(x.get("name") == stamp + " smart" for x in smarts.get("smart_lists", [])), None if ok else e)
+    finally:
+        if smart_id:
+            ok, r2, e = run_op("reminder_smart_list_delete", {"id": smart_id}, 120)
+            step("reminder_smart_list_delete (cleanup)", ok, None if ok else e)
 
     # 0.5.0: a scratch list holding a repeating reminder with two alerts, completed and listed as done, then list renamed and deleted
     lid = None
