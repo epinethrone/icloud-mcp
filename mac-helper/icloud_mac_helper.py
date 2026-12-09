@@ -12,6 +12,7 @@ Only the Python standard library is used, so it runs on the python3 that ships w
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import datetime
 import hashlib
@@ -32,7 +33,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPS_DIR = os.path.join(HERE, "ops")
 DEFAULT_CONFIG = os.path.expanduser("~/.config/icloud-mac-helper/config.json")
@@ -78,6 +79,10 @@ OPS = {
     "note_update": {"id": ("str", True, 500), "title": ("str", True, 500), "expected_hash": ("str", True, 8), "text": ("str", True, 100000),
                     "mode": ("str", True, 7), "format": ("str", False, 8)},
     "note_checklist_restore": {"id": ("str", True, 500), "title": ("str", True, 500)},
+    # Notes attachments: answered by the notes bridge itself (bin/notes-bridge), never by a script; see NOTES_BRIDGE_OPS.
+    "note_attachments": {"id": ("str", True, 500)},
+    "note_attachment_data": {"id": ("str", True, 500), "attachment_id": ("str", True, 100), "max_bytes": ("int", False, 7340032)},
+    "note_attachment_add": {"id": ("str", True, 500), "uti": ("str", True, 200), "filename": ("str", True, 500), "content_base64": ("str", True, 10000000)},
     # iCloud Drive (paths are relative to the Drive; see ops/drive.py)
     "drive_list": {"path": ("str", False, 1000), "include_hidden": ("bool", False, 0), "limit": ("int", False, 1000)},
     "drive_search": {"query": ("str", True, 200), "path": ("str", False, 1000), "limit": ("int", False, 200)},
@@ -120,6 +125,9 @@ EVENTKIT_BIN = os.path.join(HERE, "bin", "reminders-eventkit")
 # own: run_op() runs it around the Notes operations (see _note_read/_note_create/_note_update below), because
 # checklist state is part of a note operation and the JXA scripts are static — they never start a program.
 NOTES_BIN = os.path.join(HERE, "bin", "notes-bridge")
+# Operations the notes bridge answers on its own, with no JXA script: attachment listing and fetching live in Notes'
+# private data model, like checklist state, and the scripting interface cannot return an attachment's bytes at all.
+NOTES_BRIDGE_OPS = frozenset({"note_attachments", "note_attachment_data", "note_attachment_add"})
 # Apple Maps: travel times and place search through MapKit, a small program built by install.sh like the Reminders one.
 MAPS_BIN = os.path.join(HERE, "bin", "maps-cli")
 MAPS_OPS = frozenset({"maps_travel_time", "maps_search"})
@@ -246,7 +254,7 @@ def build_command(op, args):
 
 
 _NOTES_LIST_SECONDS = 30.0      # Notes listing through JXA is the slow path (0.5 to 22 s); a repeat within this time is served from here
-_NOTES_WRITES = frozenset({"note_create", "note_delete", "note_move", "note_update", "note_folder_create", "note_checklist_restore"})
+_NOTES_WRITES = frozenset({"note_create", "note_delete", "note_move", "note_update", "note_folder_create", "note_checklist_restore", "note_attachment_add"})
 _NOTES_CACHE = {}
 
 
@@ -257,6 +265,8 @@ def run_op(op, args, timeout=60, extra=None):
     scripts themselves are static: they never start a program)."""
     if op in _NOTES_WRITES:
         _NOTES_CACHE.clear()
+    if extra is None and op in NOTES_BRIDGE_OPS:
+        return _bridge_op(op, args, timeout)
     if extra is None and op == "note_read":
         return _note_read(args, timeout)
     if extra is None and op == "note_create":
@@ -307,6 +317,28 @@ def _bridge_checklist(note_id, timeout):
     return [p for p in result.get("paragraphs", []) if p.get("checklist")], None
 
 
+def _bridge_op(op, args, timeout):
+    """An operation the notes bridge answers on its own (note_attachments and friends): the arguments are validated
+    here, exactly like every other operation, and the bridge program is the whole implementation."""
+    try:
+        clean = validate_args(op, args)
+    except HelperError as e:
+        return False, None, str(e)
+    return _run_notes_bridge(op, clean, timeout)
+
+
+def _bridge_attachments(note_id, timeout):
+    """The note's attachments through the bridge: (entries, error). entries is None when the bridge
+    is not installed (an install from before attachments: callers fall back to the old behaviour);
+    an installed bridge that cannot answer is an error, never a guess."""
+    ok, result, error = _run_notes_bridge("note_attachments", {"id": note_id}, timeout)
+    if not ok:
+        if error.startswith("missing"):
+            return None, None
+        return None, error
+    return result.get("attachments", []), None
+
+
 def _note_read(args, timeout):
     """A Markdown read gets the note's checklist items from the bridge, handed to the script as an
     extra argument (the script merges them into the Markdown and covers them in its hash). Without
@@ -340,23 +372,72 @@ def _note_update(args, timeout):
     """The update script decides; the bridge work comes back in its result and is carried out here:
     bridge_set flips items on an otherwise untouched note, bridge_apply puts a rewrite's items
     back. A failed apply restores the backup the script took (note_checklist_restore) and puts the
-    old items back, so the change is reported as not made."""
+    old items back, so the change is reported as not made. Attachments are checked the same way:
+    the bridge's list from before the rewrite is handed to the script (which carries every
+    attachment's HTML block over and counts them again after writing) and is compared with the
+    list from after it; an attachment the rewrite lost undoes the change exactly like a checklist
+    that could not be put back."""
     items, error = _bridge_checklist(args.get("id", ""), timeout)
     if error is not None:
         return False, None, "could not check the note for checklists (%s). Nothing was changed." % error
-    ok, result, err = run_one("note_update", args, timeout, {"checklist_current": items} if items is not None else None)
+    atts, aerror = _bridge_attachments(args.get("id", ""), timeout)
+    if aerror is not None:
+        return False, None, "could not check the note for attachments (%s). Nothing was changed." % aerror
+    extra = {}
+    if items is not None:
+        extra["checklist_current"] = items
+    if atts is not None:
+        # The attachments the script must account for in the note's text: the ones in document
+        # order (gallery photos sit under their gallery, not in the text themselves), tables aside
+        # (a table is carried by its Markdown, as before).
+        extra["attachments_expected"] = len([e for e in atts if not e.get("is_table") and "parent" not in e])
+    ok, result, err = run_one("note_update", args, timeout, extra or None)
     if not ok or not isinstance(result, dict):
         return ok, result, err
+    att_ids = {e["id"] for e in atts if not e.get("is_table")} if atts else set()
+    old_items = result.get("checklist_old", [])
+
+    def attachments_kept():
+        """None when every attachment from before the rewrite is still there afterwards, else a
+        failure tuple: the change is undone from the backup, with the old checklist items put
+        back, and reported as not made."""
+        if not att_ids:
+            return None
+
+        def undo(reason):
+            run_one("note_checklist_restore", {"id": args["id"], "title": args["title"]}, timeout)
+            if old_items:
+                aok, _, aerr = _run_notes_bridge("note_checklist_apply", {"id": args["id"], "items": old_items}, timeout)
+                if not aok:
+                    return False, None, (reason + ", so the change was undone and the note's body was put back, "
+                                         "but its checklist items could not be (%s). "
+                                         "Read the note again before editing it." % aerr)
+            return False, None, reason + ", so the change was undone. Nothing was changed."
+
+        after, aerr2 = _bridge_attachments(args["id"], timeout)
+        if aerr2 is not None or after is None:
+            return undo("the note's attachments could not be checked after the rewrite (%s)"
+                        % (aerr2 or "the notes bridge was not found"))
+        missing = att_ids - {e["id"] for e in after if not e.get("is_table")}
+        if not missing:
+            return None
+        return undo("the rewrite would have lost %d attachment(s)" % len(missing))
+
     if "bridge_set" in result:
         toggles = result.pop("bridge_set")
         if toggles:
             sok, _, serr = _run_notes_bridge("note_checklist_set", {"id": args["id"], "items": toggles}, timeout)
             if not sok:
                 return False, None, "the checklist could not be updated (%s). Nothing was changed." % serr
-        return True, result, None
+        return True, result, None          # nothing was rewritten, so no attachment can be lost
     if "bridge_apply" in result:
         apply_items = result.pop("bridge_apply")
-        old_items = result.pop("checklist_old", [])
+        result.pop("checklist_old", None)
+        # Survival is checked BEFORE the new checklist states are applied: when an attachment
+        # was lost, the undo then only has to put the body back — the checklist was never touched.
+        lost = attachments_kept()
+        if lost is not None:
+            return lost
         aok, _, aerr = _run_notes_bridge("note_checklist_apply", {"id": args["id"], "items": apply_items}, timeout)
         if not aok:
             run_one("note_checklist_restore", {"id": args["id"], "title": args["title"]}, timeout)
@@ -372,6 +453,9 @@ def _note_update(args, timeout):
         else:
             result.pop("content_hash", None)
         return True, result, None
+    lost = attachments_kept()
+    if lost is not None:
+        return lost
     return ok, result, err
 
 
@@ -806,6 +890,46 @@ def selftest_write():
                 step("note delete (checklist cleanup)", proc.returncode == 0, None if proc.returncode == 0 else proc.stderr.decode("utf-8", "replace")[:200])
             except subprocess.TimeoutExpired:
                 step("note delete (checklist cleanup)", False, "timed out; delete the note called '%s checklist' by hand" % stamp)
+    # 0.9.4: a note with a photo and a PDF: the attachments are listed and fetched through the
+    # notes bridge, the body is rewritten, and both must survive and still fetch byte for byte.
+    nid = None
+    try:
+        png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        pdf_bytes = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+                     b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+        pdf_b64 = base64.b64encode(pdf_bytes).decode()
+        ok, r, e = run_op("note_create", {"title": stamp + " attachments", "body": "before the rewrite"}, timeout=60)
+        if step("note_create (attachments)", ok, None if ok else e):
+            nid = r["id"]
+            ok1, _, e1 = run_op("note_attachment_add", {"id": nid, "uti": "public.png", "filename": "pixel.png", "content_base64": png_b64}, timeout=60)
+            ok2, _, e2 = run_op("note_attachment_add", {"id": nid, "uti": "com.adobe.pdf", "filename": "doc.pdf", "content_base64": pdf_b64}, timeout=60)
+            if step("note_attachment_add adds a photo and a PDF", ok1 and ok2, None if (ok1 and ok2) else (e1 or e2)):
+                ok, r, e = run_op("note_attachments", {"id": nid}, timeout=60)
+                ids = {a.get("kind"): a.get("id") for a in r.get("attachments", [])} if ok else {}
+                if step("note_attachments lists the photo and the PDF", ok and sorted(ids) == ["image", "pdf"], None if ok else e):
+                    ok, r2, e = run_op("note_attachment_data", {"id": nid, "attachment_id": ids["image"]}, timeout=60)
+                    step("note_attachment_data returns the photo byte for byte",
+                         ok and base64.b64decode(r2["attachment"]["content_base64"]) == base64.b64decode(png_b64), None if ok else e)
+                    ok, r2, e = run_op("note_read", {"id": nid}, timeout=60)
+                    if step("note_read (attachments)", ok, None if ok else e):
+                        ok, r3, e = run_op("note_update", {"id": nid, "title": stamp + " attachments", "mode": "replace",
+                                                           "expected_hash": r2["content_hash"], "text": "after the rewrite"}, timeout=60)
+                        if step("note_update rewrites a note that has attachments", ok, None if ok else e):
+                            ok, r4, e = run_op("note_attachments", {"id": nid}, timeout=60)
+                            kept = ok and {a.get("id") for a in r4.get("attachments", [])} == set(ids.values())
+                            if step("both attachments survive the rewrite", kept, None if ok else e):
+                                ok, r5, e = run_op("note_attachment_data", {"id": nid, "attachment_id": ids["pdf"]}, timeout=60)
+                                step("the PDF still fetches byte for byte after the rewrite",
+                                     ok and base64.b64decode(r5["attachment"]["content_base64"]) == pdf_bytes, None if ok else e)
+    finally:
+        if nid:
+            try:
+                proc = subprocess.run([OSASCRIPT, "-l", "JavaScript", os.path.join(OPS_DIR, "selftest_note_delete.js"), json.dumps({"id": nid})],
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+                step("note delete (attachments cleanup)", proc.returncode == 0, None if proc.returncode == 0 else proc.stderr.decode("utf-8", "replace")[:200])
+            except subprocess.TimeoutExpired:
+                step("note delete (attachments cleanup)", False, "timed out; delete the note called '%s attachments' by hand" % stamp)
+
     overall = "pass" if all(s["ok"] for s in steps) else "fail"
     print(json.dumps({"helper_version": VERSION, "steps": steps, "overall": overall}, indent=2))
     return 0 if overall == "pass" else 1

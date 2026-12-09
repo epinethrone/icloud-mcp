@@ -1,8 +1,13 @@
 // Change the text of one note: append text to it, or replace its text. Arguments: id, title (the note's current title),
 // expected_hash (content_hash from note_read, so a note that changed since it was read is never overwritten), text, mode
-// ("append" or "replace"), format ("plain" or "markdown"). Refuses locked notes, notes with attachments (rewriting their
-// body could drop the attachments) and notes in Recently Deleted. One exception: a table is an attachment in Notes' data
-// model, and in markdown mode a table round-trips, so a note whose attachments are all tables may be rewritten. Before any change the old HTML is saved to
+// ("append" or "replace"), format ("plain" or "markdown"). Refuses locked notes and notes in Recently Deleted.
+// Attachments are kept: an attachment that is not a table sits in the body as an <object> block, and those blocks are
+// carried over byte for byte (see attachmentBlocks below) and counted again after the write, with the old body put
+// back when the count falls short — so a rewrite can be refused, but it cannot silently lose an attachment. The helper
+// checks the same thing against Notes' own attachment list (through its notes bridge) and hands this script the count
+// it must account for as "attachments_expected" (added by the helper itself, never by a caller); without it the
+// script's own count, attachments minus tables, has to match. A table is an attachment in Notes' data model too, but
+// in markdown mode a table round-trips through its Markdown, so tables are carried that way, not as blocks. Before any change the old HTML is saved to
 // ~/Library/Application Support/icloud-mac-helper/note-backups/.
 // Text is escaped, never trusted as markup. "append" keeps the existing formatting; "replace" keeps the title as the heading
 // and turns the rest into the new text. With format=markdown the text is Markdown (headings, lists, tables, bold/italic,
@@ -446,6 +451,32 @@ function findNote(app, id) {
   throw new Error("note not found (-1728)");
 }
 
+function attachmentBlocks(html) {
+  // The note's attachments as blocks of its body HTML, in document order: {blocks, stray}. A block is one <object>
+  // element that does not hold a table, together with its wrapping <div> when Notes gave it one of its own (the shape
+  // note_read turns into "[attachment]"), or the bare element when it stands at the top level. An attachment object
+  // anywhere else — inside a paragraph of text, a list item or a table cell — cannot be carried over reliably: that
+  // is reported as stray and the caller refuses, rather than guessing where it belongs.
+  var blocks = [], stray = false;
+  var re = /<object\b[^>]*>[\s\S]*?<\/object\s*>/gi;
+  var m;
+  while ((m = re.exec(html)) !== null) {
+    var obj = m[0];
+    if (/<table[\s>]/i.test(obj)) continue;              // a table: carried by its Markdown, as before
+    var start = m.index, end = m.index + obj.length;
+    var before = html.slice(0, start), after = html.slice(end);
+    if (/<(li|td|th)\b[^>]*>\s*$/.test(before)) { stray = true; continue; }
+    var openDiv = /<div\b[^>]*>\s*$/.exec(before);
+    var closeDiv = /^\s*(<br\s*\/?>)?\s*<\/div\s*>/.exec(after);
+    if (openDiv && closeDiv) { blocks.push(html.slice(start - openDiv[0].length, end + closeDiv[0].length)); continue; }
+    var prevOk = /^\s*$/.test(before) || />\s*$/.test(before);
+    var nextOk = /^\s*$/.test(after) || /^\s*</.test(after);
+    if (prevOk && nextOk) { blocks.push(obj); continue; }
+    stray = true;
+  }
+  return { blocks: blocks, stray: stray };
+}
+
 function backup(id, html, env) {
   var dir = env.home + "/Library/Application Support/icloud-mac-helper/note-backups";
   var name = dir + "/" + String(id).replace(/[^A-Za-z0-9]+/g, "_").slice(-60) + "-" + env.stamp + ".html";
@@ -489,13 +520,17 @@ function update(app, a, env) {
   if (folder !== null && RECENTLY_DELETED.indexOf(norm(folder)) >= 0) throw new Error("the note is in Recently Deleted. Nothing was changed.");
   var attachments;
   try { attachments = n.attachments().length; } catch (e3) { throw new Error("could not check the note for attachments. Nothing was changed."); }
-  if (attachments > 0) {
-    // A table counts as an attachment in Notes' data model. In markdown mode a table
-    // round-trips, so a note whose attachments are all tables may still be rewritten.
-    var tables = format === "markdown" ? (String(n.body() || "").match(/<table[\s>]/gi) || []).length : 0;
-    if (attachments > tables) throw new Error("the note has " + attachments + " attachment(s); rewriting it could lose them, so it is not changed. Nothing was changed.");
-  }
   var old = String(n.body() || "");
+  // Every attachment must be accounted for before anything is written: the non-table ones as the
+  // blocks attachmentBlocks finds in the body, the tables by their count (in markdown mode a
+  // table round-trips; plain mode refuses a table further down, as it always has).
+  var carried = attachmentBlocks(old);
+  if (carried.stray) throw new Error("an attachment sits inside other content, where it cannot be carried over safely, so the note is not changed. Nothing was changed.");
+  var tables = (old.match(/<table[\s>]/gi) || []).length;
+  var expectedAtt = typeof a.attachments_expected === "number" ? a.attachments_expected : attachments - tables;
+  if ((attachments > 0 || carried.blocks.length > 0) && carried.blocks.length !== expectedAtt) {
+    throw new Error("the note has " + expectedAtt + " attachment(s) to carry over, but " + carried.blocks.length + " of them could be found in its text, so it is not changed. Nothing was changed.");
+  }
   // Checklist state is not in the body. The helper asks its notes bridge for the note's
   // checklist items and adds them here as checklist_current; when the argument is absent the
   // helper has no bridge (an install from before checklists) and this change works exactly as
@@ -531,15 +566,48 @@ function update(app, a, env) {
   }
 
   var html;
-  if (format === "markdown") {
-    html = a.mode === "append" ? old + "<div><br></div>" + markdownToHtml(a.text)
-      : "<h1>" + esc(title) + "</h1>" + markdownToHtml(a.text);
+  if (a.mode === "append") {
+    // The old body goes in verbatim, attachments and all, so nothing moves. An "[attachment]"
+    // line in the added Markdown would have nothing to point at (the attachments are already in
+    // the note, in their places), so it is refused rather than written as if it were one.
+    var added = format === "markdown" ? markdownToHtml(a.text) : textHtml(a.text);
+    if (format === "markdown" && carried.blocks.length && added.indexOf("<div>[attachment]</div>") >= 0) {
+      throw new Error("the added text has an '[attachment]' line, but an append keeps the note's attachments where they are; replace the note's text to move them. Nothing was changed.");
+    }
+    html = old + (format === "markdown" ? "<div><br></div>" : "") + added;
+  } else if (format === "markdown") {
+    html = "<h1>" + esc(title) + "</h1>" + markdownToHtml(a.text);
+    // Each "[attachment]" line — what note_read returns for an attachment — takes the next
+    // carried block, in order; blocks the text never mentions go at the end, in order, so every
+    // attachment is in the new body exactly once.
+    var used = 0, missing = false;
+    html = html.replace(/<div>\[attachment\]<\/div>/g, function () {
+      if (used < carried.blocks.length) return carried.blocks[used++];
+      missing = true; return "";
+    });
+    if (missing) throw new Error("the text has more '[attachment]' lines than the note has attachments (" + carried.blocks.length + "), so it is not changed. Nothing was changed.");
+    while (used < carried.blocks.length) html += carried.blocks[used++];
   } else {
-    html = a.mode === "append" ? old + textHtml(a.text) : "<h1>" + esc(title) + "</h1>" + textHtml(a.text);
+    // Plain text has no "[attachment]" lines: the blocks go at the end, in order.
+    html = "<h1>" + esc(title) + "</h1>" + textHtml(a.text) + carried.blocks.join("");
   }
   n.body = html;
+  if (carried.blocks.length) {
+    // Count the blocks in what Notes made of the new body: a shortfall means the rewrite would
+    // lose an attachment, so the old body goes back and the change is reported as not made.
+    var afterBlocks = attachmentBlocks(String(n.body() || ""));
+    if (afterBlocks.stray || afterBlocks.blocks.length !== carried.blocks.length) {
+      n.body = old;
+      var restored = attachmentBlocks(String(n.body() || ""));
+      if (!restored.stray && restored.blocks.length === carried.blocks.length) {
+        throw new Error("Notes did not keep the note's " + carried.blocks.length + " attachment(s) through the rewrite, so the old text was put back. Nothing was changed.");
+      }
+      throw new Error("Notes did not keep the note's attachment(s) through the rewrite, and putting the old text back did not bring them back either; the old text is saved in the backup at " + saved + ", and the note may have lost an attachment.");
+    }
+  }
   var afterText = String(n.plaintext() || "");
   var result = { id: n.id(), title: n.name(), folder: folder, mode: a.mode, backup: saved, chars: afterText.length };
+  if (carried.blocks.length) result.attachments_preserved = carried.blocks.length;
   if (ck !== null && (hasChecklist || newItems.length)) {
     // The rewrite dropped every checklist style (they are not in the HTML). The helper puts
     // the items back through the bridge — on an append the note's existing items keep their
