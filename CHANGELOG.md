@@ -5,7 +5,85 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
-- **README accuracy pass.** The tool counts are the ones the server actually registers: 93 with every area on (Notes has 11 since the attachment tools landed; the Mac helper adds 41, including its status tool), `TOOLS=essential` is a core of 21, and Messages has 3 tools by default (sending is a fourth, registered only when it is turned on). The prompts list now includes Catch up on my messages, the test count says over 900, the Limits section agrees with the `IMAP_POOL_SIZE` default of 3, the `/outbox` note describes the redirect to the dashboard that 0.13 made, and the version summary mentions 0.13. Nothing that is still in an open pull request (Notes depth, Photos, Reminders sections and extras) is claimed.
+- **README accuracy pass, extended after the helper 0.9.6 to 0.9.9 landings.** Every claim audited against the
+  merged code, with the tool counts taken from the server itself under each configuration: 126 tools at most
+  (50 with no Mac helper areas, 123 with every helper area on including Photos, 2 more for allowlisted
+  Shortcuts, and 1 more when iMessage sending is turned on). Reminders has 29 tools and Notes 20; Photos is
+  described with its `ENABLE_PHOTOS` gate, its read-only nature and its two stated limits (people's names are
+  not exposed to any program, and `keyword` matches file names); Messages has 3 tools by default, sending a
+  fourth that is registered only when it is turned on; `TOOLS=essential` is a core of 21 and `TOOLS` accepts
+  `photos` as an area; the prompts list includes Catch up on my messages; the test count says over 900; the
+  Limits section agrees with the `IMAP_POOL_SIZE` default of 3 and names Photos among the areas that need the
+  Mac; the troubleshooting table covers the Photos permission; the `/outbox` note describes the redirect to
+  the dashboard that 0.13 made; and the version summary mentions 0.13.
+
+- **Mac helper 0.9.9: Photos, read-only.** Four new tools behind `ENABLE_PHOTOS`: `photos_search_photos` (by date range,
+  place, file name, favorites or media type, newest first, optionally inside one album), `photos_list_albums` (the owner's
+  albums, the smart albums Photos keeps and folders, each with its count), `photos_get_photo` (one photo's metadata: date,
+  place, dimensions, file type and size, the albums holding it) and `photos_get_photo_data` (the image itself,
+  base64-encoded, as the original file up to 7 MiB or a `preview` JPEG at most 1024 px on its long side; a larger original
+  is refused with its size, never cut short). A new helper program (`bin/photos-cli`, built by the installer from
+  `mac-helper/photos/`) does the work through PhotoKit, with an embedded `NSPhotoLibraryUsageDescription` and the bundle id
+  `local.icloud-mac-helper.photos`, so the first use asks for Photos access like the Reminders program does; a limited
+  grant works too. Read-only means read-only: the program only ever fetches, and neither the helper's nor the server's
+  operation table has a Photos write. Two limits are stated rather than hidden: PhotoKit on macOS exposes neither people's
+  names nor the keywords typed in the Photos app to any program, so `keyword` matches file names and a `person` search is
+  refused with that explanation; and place search reverse-geocodes each located photo's coordinates on the Mac, capped at
+  300 photos per search.
+
+- **Mac helper 0.9.8: the rest of Reminders — flagged and Urgent reminders, pinned and Groceries lists, smart
+  lists, templates and attachments.** New tools `reminders_update_flagged` and `reminders_update_urgent`
+  (the flag and the macOS 26 Urgent state; `reminders_list_reminders` now shows both), `reminders_update_list_pinned`
+  and `reminders_update_list_groceries` (a Groceries list files new items under category sections by itself;
+  `reminders_list_lists` now shows `pinned`, `groceries` and `grocery_locale`), `reminders_list_smart_lists`,
+  `reminders_create_smart_list` (tag, priority and flagged filters, all/any) and `reminders_delete_smart_list`,
+  `reminders_list_templates`, `reminders_create_template`, `reminders_create_list_from_template` and
+  `reminders_delete_template`, and `reminders_list_attachments` plus `reminders_create_image_attachment` and
+  `reminders_create_file_attachment` (an image is stored with its dimensions and shows as a photo; any other
+  file — a PDF, a text file, an archive — is stored as a file attachment, typed from its name's extension,
+  and the read side lists image, file and audio attachments alike). None of this exists in EventKit, so the writes
+  go through the same private ReminderKit bridge as sections (the flagged, urgent-alarm, grocery and attachment
+  change-item contexts of a save request; account-level change items for smart lists and templates), guarded so
+  an unavailable private API fails the call instead of half-applying it. The state ReminderKit has no fetch for
+  (flagged/urgent, pinned/groceries, the smart lists and templates themselves, saved attachments) is read,
+  read-only, from Reminders' own store database, the way section memberships already were; a store that cannot
+  be opened makes those reads report themselves unavailable, never invented. The routes were cross-checked
+  against RemCTL (viticci, MIT), which reaches the same contexts and store columns.
+
+- **Mac helper 0.9.7: reminders lists have sections, and reminders have subtasks.** New tools
+  `reminders_list_sections` (each section with the ids of its reminders), `reminders_create_section`,
+  `reminders_move_reminder_to_section` (or `section_id`/`section_name` on `reminders_create_reminder`),
+  `reminders_list_subtasks` and `reminders_create_subtask`; `reminders_list_reminders` now shows a subtask's
+  `parent_id` and, when the Mac can read them, a reminder's `section` and `section_id`. EventKit exposes neither
+  feature, so both go through the private ReminderKit bridge the URL field already uses (REMSaveRequest for
+  section creation, section membership and subtask creation; the parent's subtask context for reading subtasks),
+  guarded so an unavailable private API fails the call with a clear message instead of half-applying it. Saved
+  section memberships have no ReminderKit read at all (the change item's memberships are a write-only delta), so
+  they are read, read-only, from the membership JSON ReminderKit itself stores on the list's record; when that
+  store cannot be opened the sections still list, with `memberships_available: false` and no section shown on
+  reminders. A subtask is an ordinary reminder once created, so `reminders_complete_reminder`,
+  `reminders_update_reminder` and `reminders_delete_reminder` work on its id unchanged. Sections and subtasks
+  were previously documented here as having no API behind them; that was true of EventKit only.
+- **Mac helper 0.9.6: notes gain pinning, tags, smart folders and section edits, and a file can be attached.**
+  Nine new tools. `notes_create_attachment` attaches a file (up to 7 MiB, its type taken from the filename or
+  passed as a UTI) through the notes bridge operation that already existed for the self-test. `notes_update_pin`
+  pins or unpins a note, and every `notes_read_note` now also returns `is_pinned` and `tags`, because neither is
+  in a note's body and the scripting interface cannot see them. Tags are Notes' hashtags: `notes_append_tag`
+  and `notes_delete_tag` add and remove one on a note (creating the tag when it is new), `notes_list_tags`
+  lists the library's tags, and `notes_list_notes_by_tag` lists the notes carrying one. A tag lives in a note's
+  text as a hashtag attachment in Notes' private data model, so the notes bridge gained operations for all of
+  this (`note_meta`, `note_set_pinned`, `note_tag_add`, `note_tag_remove`, `note_tags`, `notes_by_tag`), each
+  verified against Notes' own derived tag list before it is reported — including the two awkward cases the
+  live tests found: a hashtag Notes has marked for deletion (an unused tag on its way out) does not count as
+  the tag, and a body rewrite, whose HTML cannot carry a hashtag, leaves the tag's attachment behind, which
+  removal now also clears. `notes_list_smart_folders` lists smart folders with the tags each collects, and
+  `notes_create_smart_folder` creates one with the query Notes itself writes for a tag folder
+  (`note_smart_folders`, `note_smart_folder_create`). `notes_update_note_section` rewrites or appends to the
+  body under one heading only: the note's body is split into its top-level blocks and every block outside the
+  section — the heading's own included — is written back byte for byte, so a section edit cannot reformat the
+  rest of the note; checklists and attachments inside the section are kept the same way a full Markdown
+  rewrite keeps them. The write self-test gained a pin/tag/section round trip.
+
 
 - **Mac helper 0.9.5: place search returns opening hours.** `maps_search_places` places (and the resolved places in
   `maps_get_travel_time`) now carry `opening_hours` and `open_now` when Apple Maps knows the hours: all seven days,

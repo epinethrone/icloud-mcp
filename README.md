@@ -48,8 +48,8 @@ Plus a health check that tests every service in one call.
 <td width="33%" valign="top"><img src="assets/icons/contacts.svg" alt="" width="46"><br><b>Contacts</b> · 11 tools<br>Find anyone, even misspelled. Addresses, phones, emails.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><img src="assets/icons/reminders.svg" alt="" width="46"><br><b>Reminders</b> · 10 tools<br>Repeating, with alerts, live through EventKit.<br><sub>WITH THE MAC HELPER</sub></td>
-<td width="33%" valign="top"><img src="assets/icons/notes.svg" alt="" width="46"><br><b>Notes</b> · 11 tools<br>Read, edit and organise into folders, attachments included.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/reminders.svg" alt="" width="46"><br><b>Reminders</b> · 29 tools<br>Repeating, with alerts, sections, subtasks, smart lists and templates.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/notes.svg" alt="" width="46"><br><b>Notes</b> · 20 tools<br>Read, edit and organise into folders, attachments included.<br><sub>WITH THE MAC HELPER</sub></td>
 <td width="33%" valign="top"><img src="assets/icons/drive.svg" alt="" width="46"><br><b>iCloud Drive</b> · 10 tools<br>Search inside documents, send, write and tidy files.<br><sub>WITH THE MAC HELPER</sub></td>
 </tr>
 <tr>
@@ -230,7 +230,7 @@ Claude Desktop: Settings → Developer → Edit Config, add this to `claude_desk
 If your client can't find `uvx`, use its full path (`which uvx`). Without uv, `pip install icloud-mcp-server` and use `icloud-mcp` as the command.
 
 > [!TIP]
-> **Fewer tools, better choices.** Clients pick the right tool more reliably from a short list. Add `TOOLS=essential` for a core of 21 when every area is on: search, read and reply to mail; list events, find free time and create or update events; find contacts; the main Reminders, Notes and Drive tools; Maps travel time; Messages search; and the health check. Add exact names to it as needed, for example `TOOLS=essential,mail_move_messages`, or pick whole areas: `TOOLS=mail`, `TOOLS=mail,calendar` (also `contacts`, `reminders`, `notes`, `drive`, `maps`, `imessage`, `health`; the health check always stays).
+> **Fewer tools, better choices.** Clients pick the right tool more reliably from a short list. Add `TOOLS=essential` for a core of 21 when every area is on: search, read and reply to mail; list events, find free time and create or update events; find contacts; the main Reminders, Notes and Drive tools; Maps travel time; Messages search; and the health check. Add exact names to it as needed, for example `TOOLS=essential,mail_move_messages`, or pick whole areas: `TOOLS=mail`, `TOOLS=mail,calendar` (also `contacts`, `reminders`, `notes`, `drive`, `maps`, `imessage`, `photos`, `health`; the health check always stays).
 
 **How sending works locally.** There is no approval page, so with the default `SEND_REQUIRES_APPROVAL=true` every message your AI sends is saved to your **Drafts** folder instead, and the result says so. You review it in Mail and press Send yourself. Set `SEND_REQUIRES_APPROVAL=false` to let it send directly; your client's own approval prompt is then the only check.
 
@@ -348,7 +348,7 @@ Most clients can also ask you before a tool runs (in Claude, "ask before use" pe
 
 ## Tools
 
-**93 tools** when every area is on. 50 for Mail, Calendar, Contacts, the clock and the health check, 41 more with the optional Mac helper, and 2 for Shortcuts you allowlist. Turning on iMessage sending adds one more. Open a section for the details.
+**126 tools** at most. 50 for Mail, Calendar, Contacts, the clock and the health check, 73 more with the optional Mac helper (Photos among them), and 2 for Shortcuts you allowlist. Turning on iMessage sending adds one more. Open a section for the details.
 
 Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). Eleven tools were renamed in 0.7.0 and 36 in 0.12.0 (a verb with no noun, such as `mail_send`) to follow that pattern; `TOOLS` still accepts the old names and logs the new one.
 
@@ -410,23 +410,32 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 </details>
 
 <details>
-<summary><b>Reminders</b> &nbsp;·&nbsp; 10 tools, with the Mac helper</summary>
+<summary><b>Reminders</b> &nbsp;·&nbsp; 29 tools, with the Mac helper</summary>
 
-`reminders_list_lists`, `reminders_list_reminders`, `reminders_create_reminder`, `reminders_update_reminder`, `reminders_complete_reminder`, `reminders_move_reminder` (the same reminder to another list, nothing deleted), `reminders_delete_reminder` (Reminders has no Recently Deleted, so this is final), `reminders_create_list`, `reminders_update_list` (rename), `reminders_delete_list` (with everything in it, only after a preview and its token)
+`reminders_list_lists`, `reminders_list_reminders`, `reminders_create_reminder`, `reminders_update_reminder`, `reminders_complete_reminder`, `reminders_move_reminder` (the same reminder to another list, nothing deleted), `reminders_delete_reminder` (Reminders has no Recently Deleted, so this is final), `reminders_create_list`, `reminders_update_list` (rename), `reminders_delete_list` (with everything in it, only after a preview and its token), `reminders_list_sections`, `reminders_create_section`, `reminders_move_reminder_to_section`, `reminders_list_subtasks`, `reminders_create_subtask`, `reminders_update_flagged`, `reminders_update_urgent`, `reminders_update_list_pinned`, `reminders_update_list_groceries`, `reminders_list_smart_lists`, `reminders_create_smart_list`, `reminders_delete_smart_list`, `reminders_list_templates`, `reminders_create_template`, `reminders_create_list_from_template`, `reminders_delete_template`, `reminders_list_attachments`, `reminders_create_image_attachment`, `reminders_create_file_attachment`
 
 - Runs through Apple's EventKit: every read is live and takes about 20 to 40 ms, however long your lists are. Active reminders by default; `completed="only"` lists what was done in a window, with when.
+- Sections inside a list and subtasks under a reminder have no EventKit API, so they go through the same private ReminderKit bridge as the URL field (helper 0.9.7): sections can be listed and created, a reminder can be created in or moved into a section, and subtasks can be listed and created (a subtask is an ordinary reminder after that, so completing or editing it uses the usual tools). Saved section memberships have no ReminderKit read, so they are read from the membership record ReminderKit itself stores on the list; if that store cannot be opened, sections still list and reminders simply show no section.
+- Flagged and Urgent reminders, pinned lists and Groceries lists, custom smart lists, list templates and image
+  attachments have no EventKit API either, so they use the same bridge (helper 0.9.8): a reminder can be flagged or
+  marked Urgent, a list can be pinned or made a Groceries list (which files new items under category sections by
+  itself), a smart list is a saved filter over tags, priorities and the flag, a list can be saved as a template and
+  new lists created from it, and an image or a file (a PDF, a text file, an archive) can be attached to a
+  reminder. The state those features keep outside EventKit is read from Reminders' own store, read-only.
 - Repeating reminders (`repeat`, daily or coarser: `FREQ=WEEKLY;BYDAY=MO`, `FREQ=MONTHLY;BYMONTHDAY=1;COUNT=12`) and extra alerts (`alerts_minutes_before`, `alerts_at`). Changing alerts keeps the alert at the due time itself.
 - List names can repeat across accounts, so tools accept a `list_id` and refuse an ambiguous name. Due dates are validated as real dates (a bare date means 09:00 local time).
 
 </details>
 
 <details>
-<summary><b>Notes</b> &nbsp;·&nbsp; 11 tools, with the Mac helper</summary>
+<summary><b>Notes</b> &nbsp;·&nbsp; 20 tools, with the Mac helper</summary>
 
-`notes_list_folders`, `notes_list_notes`, `notes_read_note`, `notes_create_note`, `notes_append_to_note`, `notes_update_note`, `notes_create_folder`, `notes_move_note`, `notes_delete_note`, `notes_list_attachments`, `notes_get_attachment`
+`notes_list_folders`, `notes_list_notes`, `notes_read_note`, `notes_create_note`, `notes_append_to_note`, `notes_update_note`, `notes_update_note_section`, `notes_create_folder`, `notes_move_note`, `notes_delete_note`, `notes_list_attachments`, `notes_get_attachment`, `notes_create_attachment`, `notes_update_pin`, `notes_list_tags`, `notes_list_notes_by_tag`, `notes_append_tag`, `notes_delete_tag`, `notes_list_smart_folders`, `notes_create_smart_folder`
 
 - Read, create, **edit** and **organise**: add to a note (`notes_append_to_note`, keeps headings, lists and styling; notes with tables are refused in plain mode, not in Markdown) or rewrite it (`notes_update_note`, keeps the title), create folders and subfolders, and move notes between them. With `format="markdown"` on create, append, update and read, the body is Markdown — headings, bulleted and numbered lists, tables, bold, italic, strikethrough, code and links become real Notes formatting, a read returns Markdown, and checklist lines (`- [ ]` / `- [x]`) become real checklist items whose state a read returns and an update can tick or untick without changing anything else. (Notes stores checklist state outside the note body, so the Mac helper carries a small program for it, built by its installer like the Reminders one.)
 - **Attachments can be read, and edits keep them.** `notes_list_attachments` lists a note's attachments (name, type, size; a gallery's photos are listed under it), and `notes_get_attachment` returns one attachment's bytes, base64-encoded, up to 7 MiB — a photo, a PDF, a scan. (Attachment bytes are not in a note's body, so the helper's Notes program fetches them from Notes' own data store, like checklist state.) Append and update keep every attachment: an append leaves them where they are, a Markdown rewrite keeps each one at its `[attachment]` line (or at the end when the text does not mention it), and after a rewrite the attachments are checked against Notes' own list — a rewrite that would lose one is undone and refused instead. An attachment embedded inside other content, rather than on its own line, is refused rather than risked.
+- **Pin, tag and file a note.** `notes_update_pin` pins a note to the top of its folder, and a read returns the pin state and the note's tags with it. Tags are Notes' own hashtags: `notes_append_tag` and `notes_delete_tag` add and remove one, `notes_list_tags` lists them and `notes_list_notes_by_tag` lists the notes under one; `notes_list_smart_folders` shows the smart folders and the tags each collects, and `notes_create_smart_folder` makes one over a set of tags. `notes_create_attachment` attaches a file to a note. Pin state and tags are not in a note's body, so the helper's Notes program reads and writes them in Notes' own data store, like checklist state, and checks each change against Notes' own tag list before reporting it.
+- **Edit one section.** `notes_update_note_section` replaces or adds to the body under one heading, guarded by the same `content_hash` as a full rewrite; every block outside the section is written back byte for byte, so the rest of the note keeps its formatting exactly.
 - **Edits are guarded.** `notes_read_note` returns a `content_hash`; append and update need it with the current title, so a note that changed since it was read is never overwritten. Locked notes and notes in Recently Deleted are refused, and the old version is saved to `~/Library/Application Support/icloud-mac-helper/note-backups/` before anything is written.
 - Move and delete act on one note at a time and need its **current title** as well as its id, so a stale or wrong id changes nothing.
 - Delete moves a note to **Recently Deleted**, where you can recover it for about 30 days. It refuses locked notes, and notes already in Recently Deleted, because removing them from there would be permanent. Nothing is ever moved into Recently Deleted.
@@ -457,6 +466,18 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 - Place results carry opening hours and whether the place is open now, when Apple Maps knows them: `opening_hours` lists all seven days, Monday first, each with its `opens`/`closes` intervals (`24:00` is midnight at the end of the day; an empty list is a closed day), and `open_now` is worked out in the place's own time zone. MapKit has no public hours property, so the Maps program reads the hours Apple Maps itself shows from the map item's underlying place data, validated day by day; a place whose hours are missing or do not check out gets neither field, never a guess.
 - With Maps on, calendar travel time uses a measured value when the owner has one and otherwise an Apple Maps estimate, always labelled as one; never an invented number. Repeat questions within 10 minutes are answered from a cache.
 - Runs through MapKit on the Mac (`bin/maps-cli`, built by the installer). It needs no permission and never uses the Mac's own location. Turn it on with `ENABLE_MAPS=true`.
+
+</details>
+
+<details>
+<summary><b>Photos</b> &nbsp;·&nbsp; 4 tools, with the Mac helper, read-only</summary>
+
+`photos_search_photos`, `photos_list_albums`, `photos_get_photo`, `photos_get_photo_data`
+
+- Search the library by date range, place (matched against each photo's recorded location, reverse-geocoded on the Mac), file name, favorites or media type, newest first; list albums (your own, the smart albums Photos keeps, and folders) with their counts; read one photo's metadata (date, place, dimensions, file type and size, albums); and fetch one photo's image data base64-encoded, as the original file (up to 7 MiB) or a `preview` JPEG rendition at most 1024 px on its long side.
+- Read-only means read-only: the Photos program only ever fetches. There is no create, edit or delete operation for Photos anywhere in the helper or the server.
+- Two honest limits, stated rather than papered over: PhotoKit on macOS does not expose people's names or the keywords typed in the Photos app to any program, so `photos_search_photos` matches `keyword` against file names, and a `person` search is refused with that explanation instead of returning wrong results.
+- Runs through PhotoKit on the Mac (`bin/photos-cli`, built by the installer with an embedded usage string; the ad-hoc signature carries the bundle id `local.icloud-mac-helper.photos`). The first use asks for Photos access; grant it in System Settings > Privacy & Security > Photos. A limited grant works too: the tools then see only the photos the owner picked. Turn it on with `ENABLE_PHOTOS=true`.
 
 </details>
 
@@ -547,7 +568,7 @@ Apple only exposes Reminders, Notes, iCloud Drive, Apple Maps, your Messages his
 - **Pinned and authenticated.** TLS with a self-signed certificate the helper pins by fingerprint, plus a bearer token.
 - **Honest when it's off.** It works while your Mac is on and reachable (home network or VPN). When it isn't, the tools say so.
 
-Enable it in `.env` with any of `ENABLE_REMINDERS=true`, `ENABLE_NOTES=true`, `ENABLE_DRIVE=true`, `ENABLE_MAPS=true`, `ENABLE_IMESSAGE=true` and `ENABLE_HEALTH=true`, a `BRIDGE_TOKEN` of at least 32 random characters, and `BRIDGE_BIND` set to the address the Mac reaches the server on. The server logs the certificate fingerprint for the installer, and also writes it to `bridge_fingerprint.txt` in its data folder. Then follow the [Mac helper guide](https://github.com/epinethrone/icloud-mcp/blob/main/mac-helper/README.md).
+Enable it in `.env` with any of `ENABLE_REMINDERS=true`, `ENABLE_NOTES=true`, `ENABLE_DRIVE=true`, `ENABLE_MAPS=true`, `ENABLE_PHOTOS=true`, `ENABLE_IMESSAGE=true` and `ENABLE_HEALTH=true`, a `BRIDGE_TOKEN` of at least 32 random characters, and `BRIDGE_BIND` set to the address the Mac reaches the server on. The server logs the certificate fingerprint for the installer, and also writes it to `bridge_fingerprint.txt` in its data folder. Then follow the [Mac helper guide](https://github.com/epinethrone/icloud-mcp/blob/main/mac-helper/README.md).
 
 **Shortcuts, allowlisted twice.** To let the assistant run some of your Shortcuts (`shortcuts_list_shortcuts`, `shortcuts_run_shortcut`), list their exact names in `SHORTCUTS_ALLOW` on the server **and**, one per line, in `~/Library/Application Support/icloud-mac-helper/shortcuts-allow.txt` on the Mac. A name must be on both lists, so a compromised server can never run a shortcut you did not allow at the Mac itself. Apple's `shortcuts` command runs it, with optional text input, and its text output comes back. The tools do not exist without an allowlist or on a read-only server.
 
@@ -574,7 +595,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `CARDDAV_URL`, `CARDDAV_USERNAME` | `https://contacts.icloud.com`, username | CardDAV |
 | `DEFAULT_TIMEZONE`, `DEFAULT_CALENDAR` | `UTC`, auto | Timezone for times without an offset (an IANA name such as `Europe/Amsterdam`); calendar for new events (else "Calendar" or "Home", else the first) |
 | `ENABLE_MAIL`, `ENABLE_CALENDAR`, `ENABLE_CONTACTS` | true | Switch whole areas off |
-| `ENABLE_REMINDERS`, `ENABLE_NOTES`, `ENABLE_DRIVE`, `ENABLE_MAPS` | false | Areas that go through the Mac helper (need `BRIDGE_TOKEN`); Maps is Apple Maps travel times and place search |
+| `ENABLE_REMINDERS`, `ENABLE_NOTES`, `ENABLE_DRIVE`, `ENABLE_MAPS`, `ENABLE_PHOTOS` | false | Areas that go through the Mac helper (need `BRIDGE_TOKEN`); Maps is Apple Maps travel times and place search; Photos is the Photos library, read-only |
 | `ENABLE_IMESSAGE` | false | Read and search your own iMessage and SMS history through the Mac helper |
 | `ENABLE_HEALTH` | false | Daily Apple Health figures from your iPhone's exports, through the Mac helper |
 | `IMESSAGE_HIDDEN_CHATS`, `IMESSAGE_VISIBLE_CHATS` | empty | Chats never shown to the agent; or, when set, the only ones shown |
@@ -583,7 +604,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `IMESSAGE_NEVER_SEND` | empty | Handles nothing is ever sent to (your own assistant's Apple ID, say); its chat is labelled as the assistant's |
 | `IMESSAGE_ALLOW_SEND`, `IMESSAGE_SEND_REQUIRES_APPROVAL` | false, true | Allow `imessage_send_message`; every iMessage then waits for your approval on the dashboard, whatever the mail setting |
 | `IMESSAGE_SEND_ALLOWLIST` | empty | Who may receive an iMessage (handles or chat ids); empty means nobody, `*` anyone |
-| `TOOLS` | all | `essential`, areas (`mail`, `calendar`, `contacts`, `reminders`, `notes`, `drive`, `maps`, `imessage`, `health`) and/or tool names to expose; everything else is not registered at all. An unknown name stops the server and lists the real ones |
+| `TOOLS` | all | `essential`, areas (`mail`, `calendar`, `contacts`, `reminders`, `notes`, `drive`, `maps`, `imessage`, `photos`, `health`) and/or tool names to expose; everything else is not registered at all. An unknown name stops the server and lists the real ones |
 | `BRIDGE_TOKEN`, `BRIDGE_BIND` | empty, 127.0.0.1 | Mac helper secret (32+ characters) and the address its private port is published on |
 | `BRIDGE_HOST` | 127.0.0.1 (0.0.0.0 in the Docker image) | Address the bridge binds to inside the process. Loopback unless the helper's Mac reaches this process over the network |
 | `SHORTCUTS_ALLOW` | empty | Exact names of Shortcuts the assistant may run through the Mac helper, separated by commas (or by `;` when a name contains a comma); the Mac must list them too (see below) |
@@ -668,7 +689,7 @@ Start by asking your AI to *"check my iCloud connection"*: `icloud_check_health`
 </details>
 
 <details>
-<summary><b>Mac helper: Reminders, Notes, iCloud Drive and Health</b></summary>
+<summary><b>Mac helper: Reminders, Notes, iCloud Drive, Photos and Health</b></summary>
 
 | Symptom | Fix |
 |---|---|
@@ -678,6 +699,7 @@ Start by asking your AI to *"check my iCloud connection"*: `icloud_check_health`
 | Notes are refused ("not allowed to control") | Allow the helper's Python to control Notes under Privacy & Security > Automation. |
 | iCloud Drive says the helper has no access | Give Full Disk Access to the Command Line Tools `Python.app`, and make sure the helper runs as that executable (re-run the installer). See the [Mac helper guide](https://github.com/epinethrone/icloud-mcp/blob/main/mac-helper/README.md#icloud-drive). |
 | Reading a Drive file says it is still downloading | The file was only in iCloud ("Optimise Mac Storage"). Its download has started; ask again in a minute. |
+| Photos tools say access is not granted | Allow Photos access for the helper's Photos program under Privacy & Security > Photos; a limited grant works too, and then the tools see only the photos you picked. |
 | Health figures are missing or hours old | Your iPhone only exports while it is unlocked: check `health_get_status`, then open the app your automation watches. A day without data means the Watch was off; one export fills the last two days. |
 
 </details>
@@ -697,7 +719,7 @@ These only show up against Apple's real servers, never against local test server
 <details>
 <summary><b>Limits</b></summary>
 
-- Reminders, Notes, iCloud Drive, Maps, Messages and Health need the Mac helper and a Mac that is on; Health also needs your iPhone to export. Contact photos and notes are deliberately not exposed to agents, and deleting a contact is permanent.
+- Reminders, Notes, iCloud Drive, Maps, Messages, Photos and Health need the Mac helper and a Mac that is on; Health also needs your iPhone to export. Contact photos and notes are deliberately not exposed to agents, and deleting a contact is permanent.
 - One identity: aliases can't be used as the From address. Attachments that aren't text come back as base64 and are size-capped.
 - Mail calls reuse up to three logged-in connections, which saves the login (about a second) on each call after the first; calendar and contacts calls take about 1.5 to 5 seconds against iCloud.
 - Claude doesn't show custom icons for custom connectors yet ([open request](https://github.com/anthropics/claude-ai-mcp/issues/152)). The server serves and advertises the project logo anyway, so clients that do show icons, and your browser tab on the approval and outbox pages, display it.
