@@ -106,6 +106,7 @@ OPS = {
     "photos_albums": {},
     "photos_metadata": {"id": ("str", True, 500)},
     "photos_data": {"id": ("str", True, 500), "size": ("str", False, 10), "max_bytes": ("int", False, 7340032)},
+    "photos_status": {},
     # iMessage (ops/imessage.py; the owner's own ~/Library/Messages/chat.db, read-only)
     "imessage_chats": {"limit": ("int", False, 1000), "since": ("iso", False, 40), "include_archived": ("bool", False, 0),
                        "exclude": ("str", False, 4000)},
@@ -140,7 +141,7 @@ MAPS_BIN = os.path.join(HERE, "bin", "maps-cli")
 MAPS_OPS = frozenset({"maps_travel_time", "maps_search"})
 # Photos: read-only search, albums, metadata and image data through PhotoKit, a small program built by install.sh like the Maps one.
 PHOTOS_BIN = os.path.join(HERE, "bin", "photos-cli")
-PHOTOS_OPS = frozenset({"photos_search", "photos_albums", "photos_metadata", "photos_data"})
+PHOTOS_OPS = frozenset({"photos_search", "photos_albums", "photos_metadata", "photos_data", "photos_status"})
 PHOTOS_GRANT = 'Photos access for "iCloud Mac Helper (Photos)" (System Settings > Privacy & Security > Photos)'
 # iMessage: the owner's own Messages history, read by a fixed script with Apple's Python, like iCloud Drive.
 IMESSAGE_SCRIPT = os.path.join(OPS_DIR, "imessage.py")
@@ -733,14 +734,26 @@ def selftest(cfg_path=None):
     checks["platform"]["photos_binary"] = os.access(PHOTOS_BIN, os.X_OK)
 
     # Photos is optional: it only matters if the server has ENABLE_PHOTOS on, so a refusal here is reported but does not fail the
-    # self-test. Only a count is reported, never a title or a file name.
+    # self-test. The status operation never asks for access (an install must not prompt for a permission the owner may never
+    # enable); the album count is read only when access was already granted. Only a count is reported, never a title or a name.
     t0 = time.time()
-    ok, result, error = run_op("photos_albums", {}, timeout=60) if checks["platform"]["photos_binary"] else (False, None, "the Photos program is not installed")
-    checks["photos_access"] = {"ok": True, "available": ok, "seconds": round(time.time() - t0, 2)}
-    if ok:
-        checks["photos_access"]["albums"] = len(result["albums"])
+    checks["photos_access"] = {"ok": True, "available": False, "seconds": 0.0}
+    if checks["platform"]["photos_binary"]:
+        ok, result, error = run_op("photos_status", {}, timeout=30)
+        if ok and result.get("authorization") in ("authorized", "limited"):
+            ok, result, error = run_op("photos_albums", {}, timeout=60)
+            checks["photos_access"]["available"] = ok
+            if ok:
+                checks["photos_access"]["albums"] = len(result["albums"])
+            else:
+                checks["photos_access"]["note"] = "Photos access is granted but reading the library failed (%s)." % error
+        elif ok:
+            checks["photos_access"]["note"] = "Photos access is %s. Only needed if you enable Photos on the server; it needs %s." % (result.get("authorization"), PHOTOS_GRANT)
+        else:
+            checks["photos_access"]["note"] = "Photos status could not be read (%s)." % error
     else:
-        checks["photos_access"]["note"] = "Photos is not available yet (%s). Only needed if you enable Photos on the server; it needs %s." % (error, PHOTOS_GRANT)
+        checks["photos_access"]["note"] = "the Photos program is not installed"
+    checks["photos_access"]["seconds"] = round(time.time() - t0, 2)
     t0 = time.time()
     ok, result, error = run_op("reminder_lists", {}, timeout=60)
     checks["reminders_access"] = {"ok": ok, "seconds": round(time.time() - t0, 2)}

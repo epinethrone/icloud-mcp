@@ -62,7 +62,7 @@ OP_MIN_HELPER: dict[str, str] = {
     # 0.9.4: listing and fetching a note's attachments, through the helper's notes bridge
     "note_attachments": "0.9.4", "note_attachment_data": "0.9.4", "note_attachment_add": "0.9.4",
     # 0.9.6: read-only Photos through the helper's PhotoKit program
-    "photos_search": "0.9.6", "photos_albums": "0.9.6", "photos_metadata": "0.9.6", "photos_data": "0.9.6",
+    "photos_search": "0.9.6", "photos_albums": "0.9.6", "photos_metadata": "0.9.6", "photos_data": "0.9.6", "photos_status": "0.9.6",
     # 0.9.0: URL, tags and location alarms on reminders
     **{f"{op}.{arg}": "0.9.0" for op, args in (("reminder_create", ("url", "tags", "location_latitude", "location_longitude",
                                                      "location_title", "location_radius_meters", "location_proximity")),
@@ -150,6 +150,7 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
     "photos_albums": {},
     "photos_metadata": {"id": ("str", True, 500)},
     "photos_data": {"id": ("str", True, 500), "size": ("str", False, 10), "max_bytes": ("int", False, 7340032)},
+    "photos_status": {},
     # iMessage (ops/imessage.py; the owner's own ~/Library/Messages/chat.db, read-only)
     "imessage_chats": {"limit": ("int", False, 1000), "since": ("iso", False, 40), "include_archived": ("bool", False, 0),
                        "exclude": ("str", False, 4000)},

@@ -38,7 +38,7 @@ def test_photos_tools_exist_only_when_enabled(s):
 
 
 def test_photos_is_read_only_in_the_operation_table():
-    assert {op for op in bridge_mod.OPS if op.startswith("photos_")} == {"photos_search", "photos_albums", "photos_metadata", "photos_data"}
+    assert {op for op in bridge_mod.OPS if op.startswith("photos_")} == {"photos_search", "photos_albums", "photos_metadata", "photos_data", "photos_status"}
     assert bridge_mod.OP_MIN_HELPER["photos_search"] == "0.9.6"
 
 

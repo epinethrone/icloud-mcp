@@ -75,6 +75,16 @@ func filename(of asset: PHAsset) -> String {
     PHAssetResource.assetResources(for: asset).first?.originalFilename ?? ""
 }
 
+/// The original file's size in bytes, when PhotoKit reports one. PHAssetResource has no public fileSize property; the
+/// value is read defensively (NSNumber or Int), and a missing or malformed value simply means "unknown" — callers omit
+/// the field or fall back to measuring the data itself, never a guess.
+func resourceSize(_ resource: PHAssetResource) -> Int? {
+    let raw = resource.value(forKey: "fileSize")
+    if let n = raw as? NSNumber { return n.intValue }
+    if let i = raw as? Int { return i }
+    return nil
+}
+
 func mediaTypeName(_ asset: PHAsset) -> String {
     switch asset.mediaType {
     case .image: return "image"
@@ -249,7 +259,7 @@ func doMetadata() {
     if !albums.isEmpty { out["albums"] = albums }
     if let resource = PHAssetResource.assetResources(for: asset).first {
         out["file_type"] = resource.uniformTypeIdentifier
-        if let size = resource.value(forKey: "fileSize") as? Int { out["file_bytes"] = size }
+        if let size = resourceSize(resource) { out["file_bytes"] = size }
     }
     printJSON(out)
 }
@@ -285,6 +295,10 @@ func doData() {
         return
     }
 
+    // Refuse an oversized original BEFORE asking Photos for its data: when the size is known, nothing is downloaded.
+    if let resource = PHAssetResource.assetResources(for: asset).first, let known = resourceSize(resource), known > maxBytes {
+        fail("this photo is \(known) bytes, over the \(maxBytes)-byte limit; ask for size \"preview\" for a smaller rendition, or raise max_bytes up to 7340032")
+    }
     let opts = PHImageRequestOptions()
     opts.version = .current
     opts.isNetworkAccessAllowed = true
@@ -305,6 +319,18 @@ func doData() {
 // whole answer, so it should reach the caller even on a Mac where Photos access has not been granted yet.
 if op == "photos_search", let person = args["person"] as? String, !person.isEmpty {
     fail("searching by person is not possible: PhotoKit on macOS does not expose people's names to any program (they exist only inside the Photos app), so this would return wrong results. Search by date, place or file name instead.")
+}
+if op == "photos_status" {
+    let status: String
+    switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+    case .authorized: status = "authorized"
+    case .limited: status = "limited"
+    case .denied: status = "denied"
+    case .restricted: status = "restricted"
+    default: status = "notDetermined"
+    }
+    printJSON(["authorization": status])
+    exit(0)
 }
 requirePhotosAccess()
 switch op {

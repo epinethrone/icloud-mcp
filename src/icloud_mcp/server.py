@@ -2757,7 +2757,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
             def photos_get_photo_data(
                 photo_id: Annotated[str, _d("The photo's id, from photos_search_photos.")],
                 size: Annotated[Literal["full", "preview"], _d("'full' is the original file; 'preview' is a JPEG rendition at most 1024 px on its long side.")] = "full",
-                max_bytes: Annotated[int, _d("Largest file accepted (up to 7340032, 7 MiB); a larger full photo is refused with its size, never cut short.")] = 7340032,
+                max_bytes: Annotated[int, _d("Largest file accepted (1024 to 7340032, 7 MiB); a larger full photo is refused with its size, never cut short.")] = 7340032,
             ) -> dict[str, Any]:
                 """Fetch one photo's image data from the owner's Photos library on their Mac, base64-encoded. Read-only.
 
