@@ -403,21 +403,25 @@ def _note_update(args, timeout):
         back, and reported as not made."""
         if not att_ids:
             return None
-        after, aerr2 = _bridge_attachments(args["id"], timeout)
-        if aerr2 is not None or after is None:
+
+        def undo(reason):
             run_one("note_checklist_restore", {"id": args["id"], "title": args["title"]}, timeout)
             if old_items:
-                _run_notes_bridge("note_checklist_apply", {"id": args["id"], "items": old_items}, timeout)
-            return False, None, ("the note's attachments could not be checked after the rewrite (%s), "
-                                 "so the change was undone. Nothing was changed." % (aerr2 or "the notes bridge was not found"))
+                aok, _, aerr = _run_notes_bridge("note_checklist_apply", {"id": args["id"], "items": old_items}, timeout)
+                if not aok:
+                    return False, None, (reason + ", so the change was undone and the note's body was put back, "
+                                         "but its checklist items could not be (%s). "
+                                         "Read the note again before editing it." % aerr)
+            return False, None, reason + ", so the change was undone. Nothing was changed."
+
+        after, aerr2 = _bridge_attachments(args["id"], timeout)
+        if aerr2 is not None or after is None:
+            return undo("the note's attachments could not be checked after the rewrite (%s)"
+                        % (aerr2 or "the notes bridge was not found"))
         missing = att_ids - {e["id"] for e in after if not e.get("is_table")}
         if not missing:
             return None
-        run_one("note_checklist_restore", {"id": args["id"], "title": args["title"]}, timeout)
-        if old_items:
-            _run_notes_bridge("note_checklist_apply", {"id": args["id"], "items": old_items}, timeout)
-        return False, None, ("the rewrite would have lost %d attachment(s), so the change was undone. "
-                             "Nothing was changed." % len(missing))
+        return undo("the rewrite would have lost %d attachment(s)" % len(missing))
 
     if "bridge_set" in result:
         toggles = result.pop("bridge_set")
@@ -429,6 +433,11 @@ def _note_update(args, timeout):
     if "bridge_apply" in result:
         apply_items = result.pop("bridge_apply")
         result.pop("checklist_old", None)
+        # Survival is checked BEFORE the new checklist states are applied: when an attachment
+        # was lost, the undo then only has to put the body back — the checklist was never touched.
+        lost = attachments_kept()
+        if lost is not None:
+            return lost
         aok, _, aerr = _run_notes_bridge("note_checklist_apply", {"id": args["id"], "items": apply_items}, timeout)
         if not aok:
             run_one("note_checklist_restore", {"id": args["id"], "title": args["title"]}, timeout)
@@ -436,9 +445,6 @@ def _note_update(args, timeout):
                 _run_notes_bridge("note_checklist_apply", {"id": args["id"], "items": old_items}, timeout)
             return False, None, ("the note's checklists could not be put back after the rewrite (%s), "
                                   "so the change was undone. Nothing was changed." % aerr)
-        lost = attachments_kept()
-        if lost is not None:
-            return lost
         # The hash covers the checklist state the bridge just wrote (new todo ids included), so
         # refresh it with a read; without one, the result simply carries no hash to trust.
         rok, rres, _ = _note_read({"id": args["id"], "format": "markdown"}, timeout)

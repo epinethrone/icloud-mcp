@@ -524,6 +524,45 @@ def test_an_update_that_loses_an_attachment_is_undone(monkeypatch):
     assert ("note_checklist_restore", {"id": "n1", "title": "Shopping"}, None) in calls
 
 
+def test_an_update_checks_attachments_before_applying_its_checklist(monkeypatch):
+    """With checklist changes in the rewrite, survival is checked before the new states are
+    applied: when an attachment was lost, the only apply call is the old items going back."""
+    bridge = _FakeBridge(CK_PARAS, attachments=ATT_ENTRIES)
+    updated = {"id": "n1", "title": "Shopping", "bridge_apply": [{"text": "bread", "done": False}],
+               "checklist_old": [{"text": "milk", "done": False}, {"text": "eggs", "done": True}]}
+    calls = _fake_run_one(monkeypatch, {"note_update": (True, updated, None), "note_checklist_restore": (True, {}, None)})
+
+    def shrinking(op, args, timeout=60):                     # the second listing has lost the PDF
+        if op == "note_attachments" and [c for c in bridge.calls if c[0] == "note_attachments"]:
+            return True, {"attachments": ATT_ENTRIES[:1], "has_attachments": True}, None
+        return bridge(op, args, timeout)
+    monkeypatch.setattr(helper, "_run_notes_bridge", shrinking)
+    ok, _, error = helper.run_op("note_update", {"id": "n1", "title": "Shopping", "expected_hash": "abcd1234", "text": "- [ ] bread", "mode": "replace", "format": "markdown"})
+    assert not ok and "lost 1 attachment" in error
+    assert ("note_checklist_restore", {"id": "n1", "title": "Shopping"}, None) in calls
+    applies = [c for c in bridge.calls if c[0] == "note_checklist_apply"]
+    assert applies == [("note_checklist_apply", {"id": "n1", "items": [{"text": "milk", "done": False}, {"text": "eggs", "done": True}]})]
+
+
+def test_an_update_says_so_when_the_old_checklist_cannot_be_put_back(monkeypatch):
+    """The undo restores the body, but if putting the old checklist items back fails too,
+    the error says the note may be inconsistent instead of claiming nothing was changed."""
+    bridge = _FakeBridge(CK_PARAS, fail={"note_checklist_apply"}, attachments=ATT_ENTRIES)
+    updated = {"id": "n1", "title": "Shopping", "content_hash": "feed1234",
+               "checklist_old": [{"text": "milk", "done": False}]}
+    calls = _fake_run_one(monkeypatch, {"note_update": (True, updated, None), "note_checklist_restore": (True, {}, None)})
+
+    def shrinking(op, args, timeout=60):
+        if op == "note_attachments" and [c for c in bridge.calls if c[0] == "note_attachments"]:
+            return True, {"attachments": ATT_ENTRIES[:1], "has_attachments": True}, None
+        return bridge(op, args, timeout)
+    monkeypatch.setattr(helper, "_run_notes_bridge", shrinking)
+    ok, _, error = helper.run_op("note_update", {"id": "n1", "title": "Shopping", "expected_hash": "abcd1234", "text": "x", "mode": "append"})
+    assert not ok and "lost 1 attachment" in error
+    assert "checklist items could not be" in error and "Read the note again" in error
+    assert ("note_checklist_restore", {"id": "n1", "title": "Shopping"}, None) in calls
+
+
 def test_an_update_refuses_when_attachments_cannot_be_checked(monkeypatch):
     monkeypatch.setattr(helper, "_run_notes_bridge", _FakeBridge(fail={"note_attachments"}))
     calls = _fake_run_one(monkeypatch, {"note_update": (True, {}, None)})
