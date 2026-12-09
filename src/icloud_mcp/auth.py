@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import html
 import json
 import logging
@@ -418,17 +419,19 @@ class OwnerOAuthProvider:
     # spend the one shared budget and lock the owner out of every sign-in page at once. The correct
     # password from a source that has not been guessing is never refused. Passkey sign-in is not
     # counted at all (it cannot be guessed), so it stays available throughout.
-    def login_allowed(self, source: str = "") -> bool:
-        now = time.time()
-        recent = [t for t in self.failures.get(source, []) if now - t < _FAILURE_WINDOW]
-        if recent:
-            self.failures[source] = recent
-        else:
-            self.failures.pop(source, None)
-        return len(recent) < _MAX_FAILURES
+    def login_allowed(self, source: str) -> bool:
+        with self._lock:
+            now = time.time()
+            recent = [t for t in self.failures.get(source, []) if now - t < _FAILURE_WINDOW]
+            if recent:
+                self.failures[source] = recent
+            else:
+                self.failures.pop(source, None)
+            return len(recent) < _MAX_FAILURES
 
-    def record_failure(self, source: str = "") -> None:
-        self.failures.setdefault(source, []).append(time.time())
+    def record_failure(self, source: str) -> None:
+        with self._lock:
+            self.failures.setdefault(source, []).append(time.time())
 
 
 # ---------------------------------------------------------------------------
@@ -527,11 +530,22 @@ def _page(provider: OwnerOAuthProvider, pid: str, error: str = "", status: int =
 
 
 def client_source(request: Request) -> str:
-    """The address a request came from, for the per-source sign-in lockout. The server is reached
-    through its tunnel or locally (the port binds loopback), so the tunnel's client header names
-    the real caller; without one, the immediate peer is all there is."""
-    forwarded = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    return forwarded or (request.client.host if request.client else "")
+    """The address a request came from, for the per-source sign-in lockout. The tunnel's client
+    header names the real caller, but a header can be written by anyone, so it is only believed
+    when the immediate peer is not a public address - which is every legitimate way in (the tunnel
+    and local clients both arrive from loopback, a private network or the tailnet, never from a
+    public peer). Reached directly from the internet, the peer itself is the source and the
+    headers are ignored."""
+    peer = request.client.host if request.client else ""
+    try:
+        trusted = not ipaddress.ip_address(peer).is_global
+    except ValueError:
+        trusted = False
+    if trusted:
+        forwarded = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return peer
 
 
 def register_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Settings) -> None:
