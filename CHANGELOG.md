@@ -5,6 +5,11 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **One-click unsubscribe can no longer be DNS-rebound into the local network.** The List-Unsubscribe POST
+  resolves the hostname once, checks that every answer is a public address, and pins the connection to a
+  checked address (TLS still verifies the original hostname), so a sender whose DNS answers differently for
+  the connection cannot steer the request at a private or link-local target.
+
 - **The privacy check is now a gate that reads images and knows personal data.** It scans text and images
   (embedded text plus OCR; an image it cannot OCR fails rather than being skipped), refuses IBANs, mail
   addresses and Dutch mobile numbers that pass their reality checks, and matches a personal-data denylist that
