@@ -38,6 +38,10 @@
 !mac-helper/eventkit/
 !mac-helper/eventkit/*.swift
 !mac-helper/eventkit/Info.plist
+!mac-helper/notes/
+!mac-helper/notes/*.swift
+!mac-helper/notes/Info.plist
+!mac-helper/notes/*.entitlements
 !menubar/
 !menubar/README.md
 !menubar/Package.swift

@@ -5,13 +5,49 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
-- **Mac helper 0.9.2: place search returns opening hours.** `maps_search_places` places (and the resolved places in
+- **Mac helper 0.9.5: place search returns opening hours.** `maps_search_places` places (and the resolved places in
   `maps_get_travel_time`) now carry `opening_hours` and `open_now` when Apple Maps knows the hours: all seven days,
   Monday first, each with `opens`/`closes` intervals in the place's local time, and `open_now` worked out in the
   place's own time zone. MapKit exposes no public hours property (checked on the macOS 27 SDK), so the Maps program
   reads the hours Apple Maps itself shows from the map item's underlying place data through runtime introspection,
   validates the whole week (seven weekdays, whole-minute intervals within the day, no overlaps) and omits both
   fields entirely when the data is missing or malformed: hours are never guessed, and no other data source is used.
+
+- **Mac helper 0.9.4: note attachments can be read, and edits keep them.** Two new tools: `notes_list_attachments`
+  lists a note's attachments in document order (id, name, file name, UTI type, kind — image, pdf, table, gallery,
+  drawing, audio, url or file — and size; a gallery's photos are listed under the gallery, each with its own id), and
+  `notes_get_attachment` returns one attachment's bytes base64-encoded (up to 7 MiB; a larger one is refused with its
+  size). Attachment bytes are not in a note's body and the scripting interface cannot return them, so the helper's
+  notes bridge gained three operations for them (`note_attachments`, `note_attachment_data`, and an internal
+  `note_attachment_add` the write self-test uses to build its fixture). `notes_append_to_note` and
+  `notes_update_note` no longer refuse a note that has attachments: an append keeps the old body verbatim, a
+  Markdown rewrite puts each attachment's body block back where the text's `[attachment]` line stands (attachments
+  the text does not mention go at the end, as they all do in plain mode), the blocks are counted again in the new
+  body with the old body restored when the count falls short, and the helper compares Notes' own attachment list
+  before and after — a rewrite that would lose an attachment is undone and reported as not made. An attachment
+  embedded inside other content (not on its own line in a Markdown read) still refuses, as does a text with more
+  `[attachment]` lines than the note has attachments. The write self-test gained an attachments round trip (add a
+  photo and a PDF, list and fetch them, rewrite the body, fetch them again byte for byte).
+
+- **Mac helper 0.9.3: notes have real checklists.** In Markdown mode, checklist lines (`- [ ]` / `- [x]`) now become
+  real Notes checklist items instead of being refused, a Markdown read returns their states, and an update that only
+  ticks or unticks items changes nothing else in the note. Checklist state lives in Notes' private data model, not in
+  the note body, so the helper gains a second small program, `bin/notes-bridge` (built by the installer from `notes/`,
+  like the Reminders program), which reads and writes that state through the private NotesShared framework, signed
+  with the application-groups entitlement for the Notes store. The Markdown `content_hash` covers the checklist state
+  as well as the stored HTML, so a ticked item is a change like any other; plain mode now refuses a note that contains
+  a checklist, as it already refused tables, because plain text cannot carry one. A rewrite (a text change, or an
+  append) has its checklist items put back by the bridge, and if that fails the old body is restored and the change
+  reported as not made. The write self-test gained a checklist round trip.
+
+- **Mac helper 0.9.2: notes take Markdown.** `notes_create_note`, `notes_append_to_note` and `notes_update_note` take
+  `format` (`"plain"` by default, unchanged, or `"markdown"`): headings, bulleted and numbered lists, tables, bold,
+  italic, strikethrough, code and links become real Notes formatting, and `notes_read_note` with `format="markdown"`
+  returns the note as Markdown, without the title line. Checklists are refused: Notes stores them in its private data
+  model, not in the note body, and nine HTML markups tried on the Mac all came back as plain lists or text, so no markup
+  can create one. In markdown mode the `content_hash` is over the stored HTML, and a note with a table can be rewritten
+  because the table round-trips through Markdown; plain mode still refuses tables. Raw HTML in Markdown input is
+  escaped, never passed through.
 
 - **Mac helper 0.9.0: reminders can carry a link, tags and a location.** `reminder_create` and `reminder_update` take
   `url` (an http(s) link shown on the reminder; `""` clears it on update), `tags` (single words, stored as #hashtags in
