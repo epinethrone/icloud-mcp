@@ -59,9 +59,19 @@ def test_smart_lists_list_create_delete(s):
                     {"id": "S1", "name": "Bills"})
     assert seen == [("reminder_smart_list_create", {"name": "Bills", "match": "all", "tags": "bills,home", "flagged": True})]
     assert out == {"created": {"id": "S1", "name": "Bills"}}
-    out, seen = run(s, "reminders_delete_smart_list", {"id": "S1"}, {"deleted": True, "id": "S1"})
-    assert seen == [("reminder_smart_list_delete", {"id": "S1"})]
+    def smart(op, args):
+        return {"smart_lists": [{"id": "S1", "name": "Bills"}]} if op == "reminder_smart_lists" else {"deleted": True, "id": "S1"}
+    out, seen = run(s, "reminders_delete_smart_list", {"id": "S1"}, smart)
+    assert seen == [("reminder_smart_lists", {})]                       # the first call only previews
+    assert out["deleted"] is False and out["smart_list"] == {"id": "S1", "name": "Bills"} and out["confirm_token"]
+    token = out["confirm_token"]
+    with pytest.raises(ToolError, match="confirm_token"):
+        run(s, "reminders_delete_smart_list", {"id": "S1", "confirm_token": "bogus"}, smart)
+    out, seen = run(s, "reminders_delete_smart_list", {"id": "S1", "confirm_token": token}, smart)
+    assert seen == [("reminder_smart_lists", {}), ("reminder_smart_list_delete", {"id": "S1"})]
     assert out["deleted"]["deleted"] is True
+    with pytest.raises(ToolError, match="smart list not found"):
+        run(s, "reminders_delete_smart_list", {"id": "S9"}, smart)
 
 
 def test_smart_list_refuses_no_filter_and_bad_values(s):
@@ -83,8 +93,33 @@ def test_templates_list_create_apply_delete(s):
     out, seen = run(s, "reminders_create_list_from_template", {"id": "T1", "name": "Lisbon"}, {"id": "L9", "template_id": "T1"})
     assert seen == [("reminder_template_apply", {"id": "T1", "name": "Lisbon"})]
     assert out["created"]["id"] == "L9"
-    out, seen = run(s, "reminders_delete_template", {"id": "T1"}, {"deleted": True, "id": "T1"})
-    assert seen == [("reminder_template_delete", {"id": "T1"})]
+    def tmpl(op, args):
+        return {"templates": [{"id": "T1", "name": "Packing", "reminder_count": 4}]} if op == "reminder_templates" else {"deleted": True, "id": "T1"}
+    out, seen = run(s, "reminders_delete_template", {"id": "T1"}, tmpl)
+    assert seen == [("reminder_templates", {})]                          # the first call only previews
+    assert out["deleted"] is False and out["template"] == {"id": "T1", "name": "Packing", "reminder_count": 4} and out["confirm_token"]
+    token = out["confirm_token"]
+    with pytest.raises(ToolError, match="confirm_token"):
+        run(s, "reminders_delete_template", {"id": "T1", "confirm_token": "bogus"}, tmpl)
+    out, seen = run(s, "reminders_delete_template", {"id": "T1", "confirm_token": token}, tmpl)
+    assert seen == [("reminder_templates", {}), ("reminder_template_delete", {"id": "T1"})]
+    assert out["deleted"]["deleted"] is True
+
+
+def test_delete_reminder_previews_then_deletes(s):
+    def ans(op, args):
+        if args.get("preview"):
+            return {"id": "R1", "title": "Milk", "list": "Groceries", "completed": False}
+        return {"deleted": "R1", "title": "Milk"}
+    out, seen = run(s, "reminders_delete_reminder", {"id": "R1"}, ans)
+    assert seen == [("reminder_delete", {"id": "R1", "preview": True})]
+    assert out["deleted"] is False and out["reminder"]["title"] == "Milk" and out["reminder"]["list"] == "Groceries" and out["confirm_token"]
+    token = out["confirm_token"]
+    with pytest.raises(ToolError, match="confirm_token"):
+        run(s, "reminders_delete_reminder", {"id": "R1", "confirm_token": "bogus"}, ans)
+    out, seen = run(s, "reminders_delete_reminder", {"id": "R1", "confirm_token": token}, ans)
+    assert seen == [("reminder_delete", {"id": "R1", "preview": True}), ("reminder_delete", {"id": "R1", "expected": "Milk"})]
+    assert out["deleted"]["title"] == "Milk"
 
 
 def test_attachments_list_and_add_image(s):

@@ -5,6 +5,14 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Deleting one thing now takes the same two calls as deleting a folder or a list.** `reminders_delete_reminder`,
+  `reminders_delete_smart_list`, `reminders_delete_template`, `contacts_delete_contact` and `calendar_delete_event`
+  used to delete on the first call. Each now previews first: the call deletes nothing and returns what would go,
+  with a `confirm_token` bound to it (the reminder's title, the contact's name and version, the event's summary);
+  the delete only happens on a second call carrying that token, and anything changed since the preview refuses
+  it. Mac helper 0.9.10: `reminder_delete` learned the preview itself (and re-checks the title as it deletes),
+  because no existing operation could read one reminder back by id.
+
 - **One-click unsubscribe can no longer be DNS-rebound into the local network.** The List-Unsubscribe POST
   resolves the hostname once, checks that every answer is a public address, and pins the connection to a
   checked address (TLS still verifies the original hostname), so a sender whose DNS answers differently for

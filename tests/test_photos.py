@@ -68,7 +68,7 @@ def test_the_helper_runs_the_photos_program_with_one_json_argument():
     spec.loader.exec_module(helper)
     cmd = helper.build_command("photos_search", {"keyword": "screenshot"})
     assert cmd[0].endswith("bin/photos-cli") and cmd[1] == "photos_search" and json.loads(cmd[2]) == {"keyword": "screenshot"}
-    assert helper.VERSION == "0.9.9"
+    assert helper.VERSION == "0.9.10"
 
 
 def test_instructions_with_photos_name_only_offered_tools(s):
