@@ -5,6 +5,8 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- Hardening batch from the security audit: the publish workflow verifies the mcp-publisher tarball against the checksum published with the release instead of piping a download into tar; mail attachments and the helper's note and reminder attachment paths refuse an oversized base64 string on its length before decoding anything; the Photos helper asks PhotoKit for a preview-sized rendition and streams full originals to a file with a running byte count, so an oversized original is never held in memory in full; mail and calendar extraction caps how many events and JSON-LD nodes it walks, and how deep, before it starts; the server's own access log is off, so pending ids in query strings are never written to a log; reminder attachment file names that are exactly "." or ".." are refused, since they would stage outside the helper's private directory.
+
 - **Deleting one thing now takes the same two calls as deleting a folder or a list.** `reminders_delete_reminder`,
   `reminders_delete_smart_list`, `reminders_delete_template`, `contacts_delete_contact` and `calendar_delete_event`
   used to delete on the first call. Each now previews first: the call deletes nothing and returns what would go,

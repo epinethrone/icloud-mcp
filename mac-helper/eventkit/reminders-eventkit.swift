@@ -1720,7 +1720,8 @@ case "reminder_attachments":
 case "reminder_attachment_add_image":
     ensureAccess()
     guard let id = args["id"] as? String else { fail("id is required") }
-    guard let b64 = args["image_base64"] as? String, let data = Data(base64Encoded: b64), !data.isEmpty else { fail("image_base64 must be the base64 of an image file") }
+    // The length is refused on the base64 string itself, before decoding (the encoded form of the largest allowed image).
+    guard let b64 = args["image_base64"] as? String, b64.count <= (5 * 1024 * 1024 / 3 + 2) * 4, let data = Data(base64Encoded: b64), !data.isEmpty else { fail("image_base64 must be the base64 of an image file of at most 5 MB") }
     guard data.count <= 5 * 1024 * 1024 else { fail("the image is over 5 MB") }
     // The image's real dimensions, from the image itself: ReminderKit wants them with the file, and a wrong
     // size would be stored as the attachment's size. Anything ImageIO cannot read is not an image we can add.
@@ -1730,6 +1731,7 @@ case "reminder_attachment_add_image":
           width > 0, height > 0 else { fail("that data is not a readable image") }
     let filename = (args["filename"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "image.png"
     let safeName = filename.replacingOccurrences(of: "/", with: "_")
+    guard safeName != "." && safeName != ".." else { fail("the file name is not usable") }   // a dot name would stage outside the private directory
     // Staged under exactly the requested name, inside a private subdirectory: the store keeps the
     // source file's name as the attachment's filename (verified against the real store), so a staging
     // name with a unique prefix would become the name the app shows for the attachment.
@@ -1782,10 +1784,12 @@ case "reminder_attachment_add_image":
 case "reminder_attachment_add_file":
     ensureAccess()
     guard let id = args["id"] as? String else { fail("id is required") }
-    guard let b64 = args["file_base64"] as? String, let data = Data(base64Encoded: b64), !data.isEmpty else { fail("file_base64 must be the base64 of a file") }
+    // The length is refused on the base64 string itself, before decoding (the encoded form of the largest allowed file).
+    guard let b64 = args["file_base64"] as? String, b64.count <= (5 * 1024 * 1024 / 3 + 2) * 4, let data = Data(base64Encoded: b64), !data.isEmpty else { fail("file_base64 must be the base64 of a file of at most 5 MB") }
     guard data.count <= 5 * 1024 * 1024 else { fail("the file is over 5 MB") }
     guard let filename = (args["filename"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) else { fail("filename is required") }
     let safeName = filename.replacingOccurrences(of: "/", with: "_")
+    guard safeName != "." && safeName != ".." else { fail("the file name is not usable") }   // a dot name would stage outside the private directory
     // The name must carry its extension: ReminderKit types the attachment from the staged file's name
     // (verified against the real store on 2026-12-09: a .pdf is stored as com.adobe.pdf, a .txt as
     // public.plain-text, a .zip as public.zip-archive), so an extensionless name would store the file
