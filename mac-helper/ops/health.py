@@ -278,7 +278,8 @@ def _hk_iso(s):
 def _workout_row(el):
     """One Workout element -> a row for the workouts table, or None when it has no usable dates. The totals come from the
     element's own attributes; newer exports carry them as WorkoutStatistics children instead, so those are the fallback.
-    Duration is stored in minutes, however the export wrote it."""
+    Duration is stored in minutes, however the export wrote it; a duration that is missing or not positive counts as
+    missing, and the elapsed time between the start and end dates is stored instead."""
     start, end = _hk_iso(el.get("startDate")), _hk_iso(el.get("endDate"))
     if not start or not end:
         return None
