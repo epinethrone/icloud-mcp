@@ -5,6 +5,22 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Mac helper 0.9.4: note attachments can be read, and edits keep them.** Two new tools: `notes_list_attachments`
+  lists a note's attachments in document order (id, name, file name, UTI type, kind — image, pdf, table, gallery,
+  drawing, audio, url or file — and size; a gallery's photos are listed under the gallery, each with its own id), and
+  `notes_get_attachment` returns one attachment's bytes base64-encoded (up to 7 MiB; a larger one is refused with its
+  size). Attachment bytes are not in a note's body and the scripting interface cannot return them, so the helper's
+  notes bridge gained three operations for them (`note_attachments`, `note_attachment_data`, and an internal
+  `note_attachment_add` the write self-test uses to build its fixture). `notes_append_to_note` and
+  `notes_update_note` no longer refuse a note that has attachments: an append keeps the old body verbatim, a
+  Markdown rewrite puts each attachment's body block back where the text's `[attachment]` line stands (attachments
+  the text does not mention go at the end, as they all do in plain mode), the blocks are counted again in the new
+  body with the old body restored when the count falls short, and the helper compares Notes' own attachment list
+  before and after — a rewrite that would lose an attachment is undone and reported as not made. An attachment
+  embedded inside other content (not on its own line in a Markdown read) still refuses, as does a text with more
+  `[attachment]` lines than the note has attachments. The write self-test gained an attachments round trip (add a
+  photo and a PDF, list and fetch them, rewrite the body, fetch them again byte for byte).
+
 - **Mac helper 0.9.3: notes have real checklists.** In Markdown mode, checklist lines (`- [ ]` / `- [x]`) now become
   real Notes checklist items instead of being refused, a Markdown read returns their states, and an update that only
   ticks or unticks items changes nothing else in the note. Checklist state lives in Notes' private data model, not in

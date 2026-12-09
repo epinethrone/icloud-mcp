@@ -28,6 +28,18 @@
 //   note_checklist_set {"id", "items": [{"todo", "done"}]}
 //        Set the done state of existing checklist items, found by their todo UUID. Nothing else
 //        about the note is touched.
+//   note_attachments   {"id"}                                   -> {"attachments": [...], "has_attachments": bool}
+//        The note's attachments in document order (from the mergeable string's NSAttachment
+//        attributes, the same place checklist state is read from). A gallery is one entry,
+//        followed by its photos as entries with "parent" set to the gallery's id. An entry is
+//        {"id", "name", "filename", "type", "size", "kind"} plus "is_table" for a table and
+//        "parent" for a gallery photo; size is null when Notes does not know it.
+//   note_attachment_data {"id", "attachment_id", "max_bytes"}
+//        -> {"attachment": {..., "content_base64": "..."}}: the attachment's own bytes, from its
+//        media. Tables, galleries and link attachments have no bytes of their own and are refused.
+//   note_attachment_add {"id", "uti", "filename", "content_base64"} -> {"attachment": {...}}
+//        Add one attachment to the note through ICNote's own addAttachmentWithUTI:data:filename:.
+//        Not an MCP tool: the helper's write self-test uses it to build its fixture note.
 //
 // A paragraph entry is {"text": "...", "checklist": false} or, for a checklist item,
 // {"text": "...", "checklist": true, "done": bool, "todo": "<uuid>"}. Paragraphs are in document
@@ -361,6 +373,166 @@ func opSet(id: String, items: [[String: Any]]) -> [String: Any] {
     return result!
 }
 
+
+// MARK: - Attachments
+//
+// An attachment lives in the note's mergeable string as a U+FFFC character carrying an
+// NSAttachment attribute (an ICTTAttachment with the attachment's identifier and UTI), which is
+// what fixes its place in the document. The ICAttachment object behind the identifier carries
+// the type, title and media; the media carries the bytes (also as a file on disk, which is how
+// the size is read without loading the data).
+
+func attachmentKind(_ uti: String, _ att: NSObject) -> String {
+    if uti == "com.apple.notes.table" || boolCall(att, "isTable") == true { return "table" }
+    if uti == "com.apple.notes.gallery" { return "gallery" }
+    if uti.hasPrefix("public.image") || uti == "public.jpeg" || uti == "public.png" || uti == "public.heic" || uti == "public.tiff" || uti == "com.compuserve.gif" { return "image" }
+    if uti == "com.adobe.pdf" { return "pdf" }
+    if uti.hasPrefix("com.apple.drawing") || uti.hasPrefix("com.apple.notes.drawing") { return "drawing" }
+    if uti.hasPrefix("public.audio") || uti.hasPrefix("com.apple.coreaudio") { return "audio" }
+    if uti == "public.url" || uti == "com.apple.notes.url" { return "url" }
+    return "file"
+}
+
+func attachmentInfo(_ att: NSObject) -> [String: Any] {
+    let identifier = (callObj(att, "identifier") as? NSString) as String? ?? ""
+    let uti = (callObj(att, "typeUTI") as? NSString) as String? ?? ""
+    let media = callObj(att, "media")
+    let filename = media.flatMap { (callObj($0, "filename") as? NSString) as String? }
+    var name = (callObj(att, "userTitle") as? NSString) as String? ?? ""
+    if name.isEmpty { name = (callObj(att, "title") as? NSString) as String? ?? "" }
+    if name.isEmpty { name = filename ?? "" }
+    // fileSize is a scalar property: read it through KVC, which boxes it (perform would crash,
+    // like every scalar). Fall back to the media file's size on disk, never to loading the data.
+    var size: Any = NSNull()
+    if let n = (att as AnyObject).value(forKey: "fileSize") as? NSNumber, n.intValue > 0 || media != nil { size = n.intValue }
+    else if let media = media, let url = callObj(media, "mediaURL") as? NSURL, let path = url.path,
+            let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+            let n = attrs[.size] as? NSNumber { size = n.intValue }
+    let kind = attachmentKind(uti, att)
+    var info: [String: Any] = ["id": identifier, "name": name, "type": uti, "kind": kind, "size": size,
+                               "filename": filename ?? NSNull()]
+    if kind == "table" { info["is_table"] = true }
+    return info
+}
+
+// Every ICAttachment of the note by identifier, gallery photos included.
+func attachmentsById(_ note: NSObject) -> [String: NSObject] {
+    var out: [String: NSObject] = [:]
+    for sel in ["allAttachmentsIncludingSubAttachments", "visibleTopLevelAttachments"] {
+        if let set = callObj(note, sel) as? NSSet {
+            for case let att as NSObject in set {
+                if let ident = (callObj(att, "identifier") as? NSString) as String? { out[ident] = att }
+            }
+        }
+    }
+    return out
+}
+
+func opAttachments(id: String) -> [String: Any] {
+    var result: [String: Any]?
+    onMOC {
+        let note = openNote(id)
+        let byId = attachmentsById(note)
+        var entries: [[String: Any]] = []
+        var seen = Set<String>()
+        // Document order first: the NSAttachment attributes of the note's text.
+        if let ms = callObj(note, "mergeableString"), let snap = callObj(ms, "attributedString"),
+           let s = callObj(snap, "string") as? NSString {
+            let ns = s as NSString
+            let attrSel = NSSelectorFromString("attribute:atIndex:effectiveRange:")
+            typealias AttrFn = @convention(c) (AnyObject, Selector, AnyObject, Int, UnsafeMutablePointer<NSRange>) -> AnyObject?
+            if let am = class_getInstanceMethod(type(of: snap), attrSel) {
+                let attrFn = unsafeBitCast(method_getImplementation(am), to: AttrFn.self)
+                var i = 0
+                while i < ns.length {
+                    var eff = NSRange(location: NSNotFound, length: 0)
+                    if let holder = attrFn(snap as AnyObject, attrSel, "NSAttachment" as NSString, i, &eff) as? NSObject,
+                       let ident = (callObj(holder, "attachmentIdentifier") as? NSString) as String?,
+                       let att = byId[ident], !seen.contains(ident) {
+                        seen.insert(ident)
+                        entries.append(attachmentInfo(att))
+                        // A gallery's photos are attachments of their own; list them under it.
+                        if attachmentKind((callObj(att, "typeUTI") as? NSString) as String? ?? "", att) == "gallery",
+                           let subs = callObj(att, "subAttachments") as? NSSet {
+                            let mediaName: (NSObject) -> String = { obj in
+                                guard let media = callObj(obj, "media") else { return "" }
+                                return (callObj(media, "filename") as? NSString) as String? ?? ""
+                            }
+                            let kids = (subs.allObjects as? [NSObject] ?? []).sorted(by: { mediaName($0) < mediaName($1) })
+                            for kid in kids {
+                                guard let kidId = (callObj(kid, "identifier") as? NSString) as String?, !seen.contains(kidId) else { continue }
+                                seen.insert(kidId)
+                                var info = attachmentInfo(kid)
+                                info["parent"] = ident
+                                entries.append(info)
+                            }
+                        }
+                    }
+                    i = eff.location != NSNotFound && eff.length > 0 ? eff.location + eff.length : i + 1
+                }
+            }
+        }
+        // Anything the text did not account for (an attachment whose paragraph is not in the
+        // string snapshot) still belongs to the note: list it after, in identifier order.
+        for ident in byId.keys.sorted() where !seen.contains(ident) {
+            entries.append(attachmentInfo(byId[ident]!))
+        }
+        result = ["attachments": entries, "has_attachments": !entries.isEmpty]
+    }
+    return result!
+}
+
+func findAttachment(_ note: NSObject, _ attachmentId: String) -> NSObject {
+    if let att = attachmentsById(note)[attachmentId] { return att }
+    fail("attachment \(attachmentId) was not found in the note")
+}
+
+func opAttachmentData(id: String, attachmentId: String, maxBytes: Int) -> [String: Any] {
+    var result: [String: Any]?
+    onMOC {
+        let note = openNote(id)
+        let att = findAttachment(note, attachmentId)
+        var info = attachmentInfo(att)
+        if info["kind"] as? String == "table" { fail("a table has no file of its own; read the note as Markdown to see it") }
+        if info["kind"] as? String == "gallery" { fail("a gallery is a group of photos; fetch one of its photos by its own id") }
+        var data: Data?
+        if let media = callObj(att, "media") {
+            if let d = callObj(media, "data") as? NSData { data = d as Data }
+            else if let url = callObj(media, "mediaURL") as? NSURL, let path = url.path { data = try? Data(contentsOf: URL(fileURLWithPath: path)) }
+        }
+        if data == nil, let url = callObj(att, "fileURL") as? NSURL, let path = url.path { data = try? Data(contentsOf: URL(fileURLWithPath: path)) }
+        guard let bytes = data else { fail("the attachment has no file data on this Mac (it may not be downloaded, or it is a link)") }
+        guard bytes.count <= maxBytes else { fail("the attachment is \(bytes.count) bytes; the limit is \(maxBytes). Nothing was fetched.") }
+        info["size"] = bytes.count
+        info["content_base64"] = bytes.base64EncodedString()
+        result = ["attachment": info]
+    }
+    return result!
+}
+
+func opAttachmentAdd(id: String, uti: String, filename: String, base64: String) -> [String: Any] {
+    guard let data = Data(base64Encoded: base64) else { fail("content_base64 is not valid base64; nothing was added") }
+    guard data.count <= 7_340_032 else { fail("the file is \(data.count) bytes; the limit is 7340032. Nothing was added.") }
+    var result: [String: Any]?
+    onMOC {
+        let note = openNote(id)
+        // Load the note's document first (the checklist operations read the paragraphs before
+        // they write): saveNoteData refuses a note whose document was never loaded.
+        _ = readParagraphs(note)
+        // Three object arguments: NSObject.perform stops at two, so this goes through the IMP
+        // like the scalar calls (an object return is safe to take unretained here: the note
+        // owns the new attachment).
+        let sel = NSSelectorFromString("addAttachmentWithUTI:data:filename:")
+        typealias AddFn = @convention(c) (AnyObject, Selector, AnyObject, AnyObject, AnyObject) -> AnyObject?
+        guard let m = class_getInstanceMethod(type(of: note), sel),
+              let att = unsafeBitCast(method_getImplementation(m), to: AddFn.self)(note as AnyObject, sel, uti as NSString, data as NSData, filename as NSString) as? NSObject
+        else { fail("the attachment could not be added") }
+        save(note)
+        result = ["attachment": attachmentInfo(att)]
+    }
+    return result!
+}
+
 // MARK: - Main
 
 let args = CommandLine.arguments
@@ -380,6 +552,15 @@ case "note_checklist_apply":
 case "note_checklist_set":
     guard let items = a["items"] as? [[String: Any]] else { fail("items are required") }
     emit(opSet(id: id, items: items))
+case "note_attachments":
+    emit(opAttachments(id: id))
+case "note_attachment_data":
+    guard let attId = a["attachment_id"] as? String, !attId.isEmpty else { fail("an attachment_id is required") }
+    emit(opAttachmentData(id: id, attachmentId: attId, maxBytes: (a["max_bytes"] as? NSNumber)?.intValue ?? 7_340_032))
+case "note_attachment_add":
+    guard let uti = a["uti"] as? String, !uti.isEmpty, let filename = a["filename"] as? String,
+          let b64 = a["content_base64"] as? String else { fail("uti, filename and content_base64 are required") }
+    emit(opAttachmentAdd(id: id, uti: uti, filename: filename, base64: b64))
 default:
     fail("unknown operation '\(args[1])'")
 }
