@@ -5,6 +5,8 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **README accuracy pass.** The tool counts are the ones the server actually registers: 93 with every area on (Notes has 11 since the attachment tools landed; the Mac helper adds 41, including its status tool), `TOOLS=essential` is a core of 21, and Messages has 3 tools by default (sending is a fourth, registered only when it is turned on). The prompts list now includes Catch up on my messages, the test count says over 900, the Limits section agrees with the `IMAP_POOL_SIZE` default of 3, the `/outbox` note describes the redirect to the dashboard that 0.13 made, and the version summary mentions 0.13. Nothing that is still in an open pull request (Notes depth, Photos, Reminders sections and extras) is claimed.
+
 - **Mac helper 0.9.5: place search returns opening hours.** `maps_search_places` places (and the resolved places in
   `maps_get_travel_time`) now carry `opening_hours` and `open_now` when Apple Maps knows the hours: all seven days,
   Monday first, each with `opens`/`closes` intervals in the place's local time, and `open_now` worked out in the
