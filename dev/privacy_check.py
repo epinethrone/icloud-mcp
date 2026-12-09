@@ -206,10 +206,12 @@ def _jpeg_text(data: bytes) -> str:
             pos += 2
             continue
         length = struct.unpack(">H", data[pos + 2:pos + 4])[0]
+        if length < 2 or pos + 2 + length > len(data):
+            break                                # malformed segment: the metadata is not trustworthy past here
         seg = data[pos + 4:pos + 2 + length]
         if marker == 0xFE:                       # comment
             out.append(seg.decode("utf-8", "replace"))
-        elif marker == 0xE1:                     # EXIF / XMP
+        elif marker == 0xE1 and seg[:4] in (b"Exif", b"http"):   # EXIF or XMP only
             out.append(_printable(seg))
         if marker == 0xDA:                       # start of scan data: metadata is over
             break
@@ -273,7 +275,7 @@ def scan_image(where: str, data: bytes, patterns: list[tuple[str, re.Pattern]] |
     ext = os.path.splitext(where)[1].lower()
     if ext in ICON_EXTS:
         return problems
-    fd, tmp = tempfile.mkstemp(suffix=ext)
+    fd, tmp = tempfile.mkstemp(suffix=re.sub(r"[^.a-z0-9]", "", ext))
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)

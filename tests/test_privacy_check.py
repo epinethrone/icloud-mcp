@@ -94,3 +94,19 @@ def test_scan_image_survives_ocr_line_splits(monkeypatch):
     monkeypatch.setattr(pc, "ocr_text", lambda path: "Canary I\nPrivacytest")
     hits = pc.scan_image("x.png", _png_with_text("blank"))
     assert any("canary" in h for h in hits)
+
+
+def _jpeg_with_exif(text: str) -> bytes:
+    payload = b"Exif\x00\x00" + text.encode()
+    seg = payload + b"\x00" * (2 + len(payload) % 2)
+    app1 = b"\xff\xe1" + struct.pack(">H", len(seg) + 2) + seg
+    return b"\xff\xd8" + app1 + b"\xff\xda" + b"\x00" * 8
+
+
+def test_jpeg_exif_text_is_extracted():
+    assert pc.CANARY_TOKEN in pc.embedded_text("x.jpg", _jpeg_with_exif(pc.CANARY_TOKEN))
+
+
+def test_jpeg_with_a_lying_length_field_is_safe():
+    data = b"\xff\xd8\xff\xe1\xff\xff" + b"Exif\x00\x00short"
+    assert pc.embedded_text("x.jpg", data) == ""
