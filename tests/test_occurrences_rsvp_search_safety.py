@@ -219,7 +219,7 @@ def test_delivery_report_reads_icloud_schedule_status():
     from icloud_mcp.cal import _attach_delivery, delivery_report
     ev = icalendar.Event()
     for addr, status in (("me@icloud.com", "1.1"), ("anna@example.org", "1.1"), ("bob@example.org", "2.0"),
-                         ("typo@exmaple.org", "5.1"), ("carol@example.org", None)):
+                         ("typo@exmaple.org", "5.1"), ("carol@example.org", None)):  # privacy-ok: deliberate typo fixture
         a = icalendar.vCalAddress(f"mailto:{addr}")
         if status:
             a.params["SCHEDULE-STATUS"] = status
@@ -227,11 +227,11 @@ def test_delivery_report_reads_icloud_schedule_status():
     rep = delivery_report(ev, {"me@icloud.com"})
     assert [(r["address"], r["meaning"], r["ok"]) for r in rep] == [
         ("anna@example.org", "sent", True), ("bob@example.org", "delivered", True),
-        ("typo@exmaple.org", "not delivered: the recipient's mail server refused it", False),
+        ("typo@exmaple.org", "not delivered: the recipient's mail server refused it", False),  # privacy-ok: deliberate typo fixture
         ("carol@example.org", "no status reported yet", None)]
     out = {}
     _attach_delivery(out, rep)
-    assert out["delivery"] == rep and "typo@exmaple.org" in out["delivery_warning"] and "anna" not in out["delivery_warning"]
+    assert out["delivery"] == rep and "typo@exmaple.org" in out["delivery_warning"] and "anna" not in out["delivery_warning"]  # privacy-ok: deliberate typo fixture
 
 
 def test_a_rule_that_cannot_be_expanded_refuses_instead_of_guessing(monkeypatch):

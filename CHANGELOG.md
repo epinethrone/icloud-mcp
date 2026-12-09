@@ -5,6 +5,15 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **The privacy check is now a gate that reads images and knows personal data.** It scans text and images
+  (embedded text plus OCR; an image it cannot OCR fails rather than being skipped), refuses IBANs, mail
+  addresses and Dutch mobile numbers that pass their reality checks, and matches a personal-data denylist that
+  never lives in this repository — CI reads it from the `PRIVACY_DENYLIST` secret, local runs from the
+  gitignored `dev/privacy-denylist.local.txt`. The same check runs as a pre-push hook (`dev/hooks/pre-push`),
+  `--self-test` proves it still catches a planted fake canary in a text file and in an image, and CONTRIBUTING
+  now states the synthetic-fixtures rule: generated demo data only, never a screenshot or export of a real app
+  or library.
+
 - **README accuracy pass, extended after the helper 0.9.6 to 0.9.9 landings.** Every claim audited against the
   merged code, with the tool counts taken from the server itself under each configuration: 126 tools at most
   (50 with no Mac helper areas, 123 with every helper area on including Photos, 2 more for allowlisted

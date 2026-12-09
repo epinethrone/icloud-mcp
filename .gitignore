@@ -86,10 +86,13 @@
 !dev/*.py
 !dev/*.conf
 !dev/*.sh
+!dev/hooks/
+!dev/hooks/pre-push
 !docs/
 !docs/*.md
 
 # Belt and braces: these must never be tracked, whatever the rules above say.
+dev/privacy-denylist.local.txt
 .env
 .env.*
 !.env.example
