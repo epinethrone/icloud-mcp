@@ -41,7 +41,10 @@ syncs to your other devices by itself. Paths can't leave that folder, and nothin
 Apple's own `trash` command. Files offloaded by "Optimise Mac Storage" are downloaded on demand with Apple's `brctl`. PDFs are read by a
 small PDFKit program (`bin/pdf-text`) that the installer builds, and Word, RTF, ODT and HTML files by Apple's `textutil`.
 Apple Maps travel times and place search (`ENABLE_MAPS`) run through a small MapKit program (`bin/maps-cli`), also built by the
-installer. It needs no permission and never uses this Mac's location: places are only what the agent passes.
+installer. It needs no permission and never uses this Mac's location: places are only what the agent passes. Place results
+include opening hours and `open_now` when Apple Maps knows them; the hours sit on the map item's underlying place data
+rather than a public MapKit property, so the program reads them defensively and omits both fields when they are absent
+or malformed.
 Messages (`ENABLE_IMESSAGE`) are read from this Mac user's own `~/Library/Messages/chat.db`, read-only, by `ops/imessage.py`
 with the same Python and its Full Disk Access; no other user's Messages are ever opened.
 Sending (`IMESSAGE_ALLOW_SEND`) goes through Messages with a static script (`ops/imessage_send.js`), iMessage only. Handles listed
