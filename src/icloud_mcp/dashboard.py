@@ -43,6 +43,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 
 from . import passkeys as P
 from .approvals import flagged
+from .auth import client_source
 from .audit import AuditLog
 from .config import Settings, owner_password_problem
 
@@ -755,11 +756,12 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         nxt = safe_next(str(form.get("next", "/dashboard")))
         if not d.password_login():
             return signin_page("Sign-in with the owner password is turned off. Use your passkey.", nxt, 403)
-        if not provider.login_allowed():
+        source = client_source(request)
+        if not provider.login_allowed(source):
             return signin_page("Too many wrong passwords. Try again in 15 minutes" + (", or use your passkey." if d.passkeys.list() else "."),
                                nxt, 429)
         if not hmac.compare_digest(str(form.get("password", "")).encode(), s.owner_password.encode()):
-            provider.record_failure()
+            provider.record_failure(source)
             log.warning("Failed owner-password attempt on the dashboard")
             record_failure_line("signin.password", "Entered a wrong owner password",
                                 details={"from": request.client.host if request.client else ""})

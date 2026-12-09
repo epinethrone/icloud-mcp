@@ -11,6 +11,12 @@ Update the Mac helper before the server whenever its version changes.
   registered under READ_ONLY; the instructions no longer point at it there either. The dashboard
   settings pages also escaped READ_ONLY: they now render view-only under it, saving, resetting and
   restarting to apply settings are refused, whatever DASHBOARD_SETTINGS says.
+- **A stranger guessing the owner password can no longer lock the owner out.** Failed password sign-ins
+  were counted in one global budget across the connect page, the outbox and the dashboard, so ten wrong
+  guesses from anywhere refused the owner's own correct password everywhere for 15 minutes. Failures are
+  now counted per source address (the tunnel's client header when there is one, else the peer address):
+  a locked-out source locks only itself out, and the correct password from anywhere else still works.
+  Passkey sign-in was never counted and is unchanged.
 
 - **Deleting one thing now takes the same two calls as deleting a folder or a list.** `reminders_delete_reminder`,
   `reminders_delete_smart_list`, `reminders_delete_template`, `contacts_delete_contact` and `calendar_delete_event`
