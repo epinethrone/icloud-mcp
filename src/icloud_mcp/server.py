@@ -2362,7 +2362,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 ) -> dict[str, Any]:
                     """Attach one image to a reminder, on the owner's Mac; it syncs to their devices and shows on the reminder in the app.
 
-                    Use when: the owner wants a photo or scan kept with a reminder. Not for other file types: ReminderKit's attachment context adds images (and the URL attachment the url field already uses); a PDF or other file cannot be attached through it, so refuse plainly instead of storing something the app cannot show. Not for a note (use the note tools).
+                    Use when: the owner wants a photo or scan kept with a reminder. Not for other file types: this tool adds images (the URL attachment is what the url field already uses); refuse a PDF or other file plainly instead of storing something the app cannot show. Not for a note (use the note tools).
                     Parameters: id from reminders_list_reminders. image_base64 is validated on the Mac: it must decode to a real image (its dimensions are read from the image itself and stored with it).
                     Behavior: not idempotent: every call adds another copy of the image. Goes through the private ReminderKit bridge; needs Mac helper 0.9.7 or newer.
                     Returns: {attached: {id, filename, width, height, bytes}}. Errors: reminder not found, the data not an image or over 5 MB, or the Mac helper being offline: tell the user instead of retrying."""

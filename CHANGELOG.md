@@ -13,8 +13,8 @@ Update the Mac helper before the server whenever its version changes.
   `reminders_create_smart_list` (tag, priority and flagged filters, all/any) and `reminders_delete_smart_list`,
   `reminders_list_templates`, `reminders_create_template`, `reminders_create_list_from_template` and
   `reminders_delete_template`, and `reminders_list_attachments` plus `reminders_create_image_attachment`
-  (images only: ReminderKit's attachment context has no call that adds a general file, so PDFs and other files
-  are refused rather than stored in a form the app cannot show). None of this exists in EventKit, so the writes
+  (images only: the add tool takes images; other files are refused rather than stored in a form the app
+  cannot show, while the read side also lists the file and audio attachments the app itself holds). None of this exists in EventKit, so the writes
   go through the same private ReminderKit bridge as sections (the flagged, urgent-alarm, grocery and attachment
   change-item contexts of a save request; account-level change items for smart lists and templates), guarded so
   an unavailable private API fails the call instead of half-applying it. The state ReminderKit has no fetch for

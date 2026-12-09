@@ -608,7 +608,10 @@ func writeSectionMembership(remStoreObj: NSObject, remList: NSObject, reminderUU
 // The routes were cross-checked against RemCTL (viticci, MIT), which reaches the same ReminderKit change-item
 // contexts (flaggedContext, urgentAlarmContext, groceryContextChangeItem, attachmentContext) and reads the same
 // store columns (ZFLAGGED, ZISURGENTSTATEENABLEDFORCURRENTUSER, ZISPINNEDBYCURRENTUSER,
-// ZSHOULDCATEGORIZEGROCERYITEMS, ZSMARTLISTTYPE, ZREMCDTEMPLATE, ZREMCDSAVEDATTACHMENT).
+// ZSHOULDCATEGORIZEGROCERYITEMS, ZSMARTLISTTYPE, ZREMCDTEMPLATE, and for a reminder's attachments
+// ZREMCDOBJECT — the root table of every ReminderKit object, where the live attachment rows sit.
+// ZREMCDSAVEDATTACHMENT is a different table: the copies templates hold. A read pointed there can
+// never see a live attachment, which is exactly what the first version of the attachment read did).
 
 /// Call a private void method of the form (BOOL) -> Void.
 func remSetBool(_ obj: NSObject, _ selectorName: String, _ value: Bool) -> Bool {
@@ -810,16 +813,41 @@ func storeTemplates() -> [[String: Any]]? {
     return rows
 }
 
-/// A reminder's saved attachments (images and files the app holds for it), from ZREMCDSAVEDATTACHMENT.
+/// A reminder's attachments (the images and files the app shows on it), from the store.
+/// Live attachments are REMCDAttachment objects, and Core Data keeps that whole hierarchy in the root
+/// table ZREMCDOBJECT: a row's kind is its Z_ENT, whose numbers are store-local and must be looked up
+/// in the store's own Z_PRIMARYKEY, and the row links to its reminder through ZREMINDER2 — the one ZREMINDERn column every attachment row in the store actually fills. Verified
+/// against the real store on 2026-12-09: the owner's own attachments and every test add are rows of
+/// ZREMCDOBJECT, while ZREMCDSAVEDATTACHMENT holds only the single copy a template made — the first
+/// version of this read queried that table (joined to ZREMCDREMINDER, which its ZREMINDER does not
+/// reference either), so it could never return a live attachment. The filename reported is the store's:
+/// the name the attachment was added under, which for this helper is the name the caller asked for
+/// (the add stages its file under exactly that name). The file itself is kept in the account's Files
+/// folder under its SHA-512 name; that storage name is not the attachment's name and is not reported.
 func storeAttachments(reminderUUID: String) -> [[String: Any]]? {
     let rows = storeQuery({ db in
-        let cols = tableColumns(db, "ZREMCDSAVEDATTACHMENT")
-        guard cols.contains("ZFILENAME") else { return nil }
-        let alive = cols.contains("ZMARKEDFORDELETION") ? " AND A.ZMARKEDFORDELETION = 0" : ""
+        let cols = tableColumns(db, "ZREMCDOBJECT")
+        guard cols.contains("ZFILENAME"), cols.contains("ZREMINDER2") else { return nil }
+        // This store's entity numbers for the attachment kinds, and the CASE naming them in the result.
+        var ents: [String] = []
+        var cases: [String] = []
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT Z_ENT, Z_NAME FROM Z_PRIMARYKEY WHERE Z_NAME IN ('REMCDImageAttachment', 'REMCDFileAttachment', 'REMCDAudioAttachment')", -1, &stmt, nil) == SQLITE_OK, let stmt = stmt {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let ent = sqlite3_column_int(stmt, 0)
+                let name = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+                let kind = name == "REMCDImageAttachment" ? "image" : name == "REMCDAudioAttachment" ? "audio" : "file"
+                ents.append(String(ent))
+                cases.append("WHEN \(ent) THEN '\(kind)'")
+            }
+            sqlite3_finalize(stmt)
+        }
+        guard !ents.isEmpty else { return nil }
+        let alive = cols.contains("ZMARKEDFORDELETION") ? " AND O.ZMARKEDFORDELETION = 0" : ""
         return """
-            SELECT A.ZFILENAME, A.ZUTI, A.ZATTACHMENTTYPERAWVALUE FROM ZREMCDSAVEDATTACHMENT A
-            JOIN ZREMCDREMINDER R ON A.ZREMINDER = R.Z_PK
-            WHERE hex(R.ZIDENTIFIER) = ?\(alive)
+            SELECT O.ZFILENAME, O.ZUTI, CASE O.Z_ENT \(cases.joined(separator: " ")) ELSE 'file' END FROM ZREMCDOBJECT O
+            JOIN ZREMCDREMINDER R ON O.ZREMINDER2 = R.Z_PK
+            WHERE hex(R.ZIDENTIFIER) = ? AND O.Z_ENT IN (\(ents.joined(separator: ",")))\(alive)
             """
     }, { bindHexID($0, reminderUUID) }, { stmt in
         ["filename": sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? "",
@@ -1693,10 +1721,19 @@ case "reminder_attachment_add_image":
           width > 0, height > 0 else { fail("that data is not a readable image") }
     let filename = (args["filename"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "image.png"
     let safeName = filename.replacingOccurrences(of: "/", with: "_")
-    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("icloud-reminder-image-\(UUID().uuidString)-\(safeName)")
-    defer { try? FileManager.default.removeItem(at: tmp) }
-    do { try data.write(to: tmp) } catch { fail("the image could not be staged on this Mac") }
+    // Staged under exactly the requested name, inside a private subdirectory: the store keeps the
+    // source file's name as the attachment's filename (verified against the real store), so a staging
+    // name with a unique prefix would become the name the app shows for the attachment.
+    let stageDir = FileManager.default.temporaryDirectory.appendingPathComponent("icloud-reminder-image-\(UUID().uuidString)")
+    let tmp = stageDir.appendingPathComponent(safeName)
+    defer { try? FileManager.default.removeItem(at: stageDir) }
+    do {
+        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        try data.write(to: tmp)
+    } catch { fail("the image could not be staged on this Mac") }
     let r = findReminder(id: id)
+    // The attachments the reminder already has, so the save below can be confirmed against the store.
+    let attachmentsBefore = storeAttachments(reminderUUID: bareId(r.calendarItemIdentifier))
     guard let (saveReq, change, _) = reminderChange(r),
           let context = change.perform(NSSelectorFromString("attachmentContext"))?.takeUnretainedValue() as? NSObject else {
         fail("image attachments are not available: the private ReminderKit bridge could not run on this Mac")
@@ -1712,6 +1749,25 @@ case "reminder_attachment_add_image":
     }
     var saveErr: NSError?
     guard remSave(saveReq, &saveErr) else { fail("could not save the attachment: \(saveErr?.localizedDescription ?? "the save failed")") }
+    // Confirm the save in the store before reporting success. A save that reports no error is not
+    // proof the attachment landed — this feature's read was pointed at the wrong table for a whole
+    // build, and nothing could tell. The new attachment must appear in the store read (a fresh row:
+    // a name the reminder did not have, or another copy of the staged name) within a short wait for
+    // the store to settle. When the store could not be read beforehand the check cannot run and the
+    // save stands as the bridge reported it.
+    if let before = attachmentsBefore {
+        let beforeNames = before.map { $0["filename"] as? String ?? "" }
+        var confirmed = false
+        for _ in 0..<10 where !confirmed {
+            if let now = storeAttachments(reminderUUID: bareId(r.calendarItemIdentifier)), now.count > before.count {
+                let nowNames = now.map { $0["filename"] as? String ?? "" }
+                confirmed = nowNames.contains { !beforeNames.contains($0) }
+                    || nowNames.filter { $0 == safeName }.count > beforeNames.filter { $0 == safeName }.count
+            }
+            if !confirmed { Thread.sleep(forTimeInterval: 0.2) }
+        }
+        guard confirmed else { fail("the attachment save reported success but the attachment could not be found in Reminders' store afterwards") }
+    }
     printJSON(["id": bareId(r.calendarItemIdentifier), "filename": safeName, "width": width, "height": height, "bytes": data.count])
 
 
