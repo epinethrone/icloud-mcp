@@ -9,7 +9,7 @@
 Mail, Calendar, Contacts, Reminders, Notes, iCloud Drive, Maps, Messages, Health and Photos.<br>
 For Claude, Codex, ChatGPT or any MCP client. It asks before anything leaves.
 
-<sub>132 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
+<sub>134 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
 
 <br>
 
@@ -44,7 +44,7 @@ Plus a health check that tests every service in one call.
 <table>
 <tr>
 <td width="33%" valign="top"><img src="assets/icons/mail.svg" alt="" width="46"><br><b>Mail</b> · 25 tools<br>Search every folder, read whole threads, reply and file away.</td>
-<td width="33%" valign="top"><img src="assets/icons/calendar.svg" alt="" width="46"><br><b>Calendar</b> · 12 tools<br>Find free time, plan, move and answer invitations.</td>
+<td width="33%" valign="top"><img src="assets/icons/calendar.svg" alt="" width="46"><br><b>Calendar</b> · 14 tools<br>Find free time, plan, move and answer invitations; export and import .ics files.</td>
 <td width="33%" valign="top"><img src="assets/icons/contacts.svg" alt="" width="46"><br><b>Contacts</b> · 11 tools<br>Find anyone, even misspelled. Addresses, phones, emails.</td>
 </tr>
 <tr>
@@ -352,7 +352,7 @@ Most clients can also ask you before a tool runs (in Claude, "ask before use" pe
 
 ## Tools
 
-**132 tools** at most. 50 for Mail, Calendar, Contacts, the clock and the health check, 79 more with the optional Mac helper (Photos among them; five of those are the Photos write tools, registered only under `ENABLE_PHOTOS_WRITE`), and 2 for Shortcuts you allowlist. Turning on iMessage sending adds one more. Open a section for the details.
+**134 tools** at most. 52 for Mail, Calendar, Contacts, the clock and the health check, 79 more with the optional Mac helper (Photos among them; five of those are the Photos write tools, registered only under `ENABLE_PHOTOS_WRITE`), and 2 for Shortcuts you allowlist. Turning on iMessage sending adds one more. Open a section for the details.
 
 Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). Eleven tools were renamed in 0.7.0 and 36 in 0.12.0 (a verb with no noun, such as `mail_send`) to follow that pattern; `TOOLS` still accepts the old names and logs the new one.
 
@@ -382,15 +382,16 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 </details>
 
 <details>
-<summary><b>Calendar</b> &nbsp;·&nbsp; 12 tools</summary>
+<summary><b>Calendar</b> &nbsp;·&nbsp; 14 tools</summary>
 
-`calendar_list_calendars`, `calendar_list_events`, `calendar_find_free_time`, `calendar_get_event`, `calendar_create_event`, `calendar_update_event`, `calendar_move_event`, `calendar_delete_event`, `calendar_respond_to_event`, `calendar_create_calendar`, `calendar_update_calendar` (rename), `calendar_delete_calendar`
+`calendar_list_calendars`, `calendar_list_events`, `calendar_find_free_time`, `calendar_get_event`, `calendar_create_event`, `calendar_update_event`, `calendar_move_event`, `calendar_delete_event`, `calendar_respond_to_event`, `calendar_create_calendar`, `calendar_update_calendar` (rename), `calendar_delete_calendar`, `calendar_export_events`, `calendar_import_events`
 
 - Multiple calendars, recurring events expanded when listing, all-day events, alerts, links, notes and attendees. Editing or deleting a recurring event changes the whole series, or just one date when you pass `occurrence_start` (the rest of the series is left alone).
 - **Finding free time is one call.** `calendar_find_free_time` returns openings of a given length within your hours and chosen weekdays. Travel time counts as busy; events marked free, cancelled events and invitations you declined do not; all-day events are listed separately instead of guessed about.
 - **Know whether an invitation went out.** After inviting people, the result reports what iCloud recorded for each guest (sent, delivered, or refused, for example a mistyped address), so an agent never claims someone was invited when they were not.
 - **Manage calendars.** Create, rename and delete calendars. The default calendar is never deleted, and one that holds events is only deleted after a preview with a confirm token; iCloud.com can restore a deleted calendar for about 30 days. (iCloud ignores a color set this way, so there is no color option.)
 - **Move between calendars.** `calendar_move_event` moves an event (a whole series, if it repeats) to another calendar with a WebDAV MOVE, so nothing is recreated and guests get no new invitation. Servers without MOVE get a copy first and the original deleted only after.
+- **Export and import .ics files.** `calendar_export_events` writes one or all calendars in a range to a single iCalendar document, the events as stored — a series stays a series — so the file opens in any calendar app. `calendar_import_events` brings such a file in: the first call only previews (titles, times, which events are already there under the same uid and would be skipped), and nothing is created until a second call confirms. Guests and the organizer are never carried over, so importing sends no invitations.
 - **Clashes and duplicates are reported.** `calendar_create_event` returns the events a new one overlaps (`conflicts`, travel time counted on both sides, free, cancelled and declined events ignored) and a `possible_duplicate` with the same title and time; `on_conflict` / `on_duplicate` = `refuse` creates nothing instead.
 - **Invitations waiting for you.** `calendar_list_events(needs_reply=true)` lists invitations you have not answered (to any of your addresses: add aliases to `OWNER_ADDRESSES`); `starting_within_minutes` looks from now.
 - **Answer invitations.** `calendar_respond_to_event` accepts, declines or marks tentative, for the whole series or one date; iCloud emails the organizer itself.

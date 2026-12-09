@@ -413,3 +413,5 @@ pinned and Groceries lists, smart lists, templates and attachments: fourteen new
 when the five single-item permanent deletes (one reminder, one smart list, one template, one contact, one
 calendar event) each gained a confirm_token parameter and the longer two-step descriptions that go with it
 (helper 0.9.10 for the reminder preview). The parameter-schema budget moved from 56,000 to 57,000 for the same change.
+Both moved again for the calendar import and export tools: the list budget to 234,000 and the parameter-schema
+budget to 57,500.
