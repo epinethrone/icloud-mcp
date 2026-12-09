@@ -48,7 +48,7 @@ Plus a health check that tests every service in one call.
 <td width="33%" valign="top"><img src="assets/icons/contacts.svg" alt="" width="46"><br><b>Contacts</b> · 11 tools<br>Find anyone, even misspelled. Addresses, phones, emails.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><img src="assets/icons/reminders.svg" alt="" width="46"><br><b>Reminders</b> · 10 tools<br>Repeating, with alerts, live through EventKit.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/reminders.svg" alt="" width="46"><br><b>Reminders</b> · 15 tools<br>Repeating, with alerts, sections and subtasks, live through EventKit.<br><sub>WITH THE MAC HELPER</sub></td>
 <td width="33%" valign="top"><img src="assets/icons/notes.svg" alt="" width="46"><br><b>Notes</b> · 20 tools<br>Read, edit and organise into folders.<br><sub>WITH THE MAC HELPER</sub></td>
 <td width="33%" valign="top"><img src="assets/icons/drive.svg" alt="" width="46"><br><b>iCloud Drive</b> · 10 tools<br>Search inside documents, send, write and tidy files.<br><sub>WITH THE MAC HELPER</sub></td>
 </tr>
@@ -410,11 +410,12 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 </details>
 
 <details>
-<summary><b>Reminders</b> &nbsp;·&nbsp; 10 tools, with the Mac helper</summary>
+<summary><b>Reminders</b> &nbsp;·&nbsp; 15 tools, with the Mac helper</summary>
 
-`reminders_list_lists`, `reminders_list_reminders`, `reminders_create_reminder`, `reminders_update_reminder`, `reminders_complete_reminder`, `reminders_move_reminder` (the same reminder to another list, nothing deleted), `reminders_delete_reminder` (Reminders has no Recently Deleted, so this is final), `reminders_create_list`, `reminders_update_list` (rename), `reminders_delete_list` (with everything in it, only after a preview and its token)
+`reminders_list_lists`, `reminders_list_reminders`, `reminders_create_reminder`, `reminders_update_reminder`, `reminders_complete_reminder`, `reminders_move_reminder` (the same reminder to another list, nothing deleted), `reminders_delete_reminder` (Reminders has no Recently Deleted, so this is final), `reminders_create_list`, `reminders_update_list` (rename), `reminders_delete_list` (with everything in it, only after a preview and its token), `reminders_list_sections`, `reminders_create_section`, `reminders_move_reminder_to_section`, `reminders_list_subtasks`, `reminders_create_subtask`
 
 - Runs through Apple's EventKit: every read is live and takes about 20 to 40 ms, however long your lists are. Active reminders by default; `completed="only"` lists what was done in a window, with when.
+- Sections inside a list and subtasks under a reminder have no EventKit API, so they go through the same private ReminderKit bridge as the URL field (helper 0.9.7): sections can be listed and created, a reminder can be created in or moved into a section, and subtasks can be listed and created (a subtask is an ordinary reminder after that, so completing or editing it uses the usual tools). Saved section memberships have no ReminderKit read, so they are read from the membership record ReminderKit itself stores on the list; if that store cannot be opened, sections still list and reminders simply show no section.
 - Repeating reminders (`repeat`, daily or coarser: `FREQ=WEEKLY;BYDAY=MO`, `FREQ=MONTHLY;BYMONTHDAY=1;COUNT=12`) and extra alerts (`alerts_minutes_before`, `alerts_at`). Changing alerts keeps the alert at the due time itself.
 - List names can repeat across accounts, so tools accept a `list_id` and refuse an ambiguous name. Due dates are validated as real dates (a bare date means 09:00 local time).
 

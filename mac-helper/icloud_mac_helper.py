@@ -33,7 +33,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-VERSION = "0.9.6"
+VERSION = "0.9.7"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPS_DIR = os.path.join(HERE, "ops")
 DEFAULT_CONFIG = os.path.expanduser("~/.config/icloud-mac-helper/config.json")
@@ -53,7 +53,15 @@ OPS = {
                         "alerts_at": ("str", False, 600), "url": ("str", False, 2000), "tags": ("str", False, 500),
                         "location_latitude": ("str", False, 20), "location_longitude": ("str", False, 20),
                         "location_title": ("str", False, 200), "location_radius_meters": ("int", False, 100000),
-                        "location_proximity": ("str", False, 6)},
+                        "location_proximity": ("str", False, 6),
+                        "section": ("str", False, 200), "section_id": ("str", False, 200)},
+    "reminder_sections": {"list": ("str", False, 200), "list_id": ("str", False, 200)},
+    "reminder_section_create": {"name": ("str", True, 200), "list": ("str", False, 200), "list_id": ("str", False, 200)},
+    "reminder_section_set": {"id": ("str", True, 500), "section": ("str", False, 200), "section_id": ("str", False, 200),
+                             "clear_section": ("bool", False, 0)},
+    "reminder_subtasks": {"id": ("str", True, 500)},
+    "reminder_subtask_create": {"id": ("str", True, 500), "title": ("str", True, 500), "notes": ("str", False, 20000),
+                                "due": ("iso", False, 40), "priority": ("int", False, 9)},
     "reminder_update": {"id": ("str", True, 500), "title": ("str", False, 500), "notes": ("str", False, 20000), "due": ("iso", False, 40),
                         "clear_due": ("bool", False, 0), "priority": ("int", False, 9), "repeat": ("str", False, 300),
                         "clear_repeat": ("bool", False, 0), "alerts_before": ("str", False, 200), "alerts_at": ("str", False, 600),
@@ -127,8 +135,8 @@ OPS = {
 # Reminders: one EventKit binary, one process per operation (measured ~21 ms fixed cost, 20-40 ms per operation end to end, against
 # 0.5-22 s for the JXA scripts, which scan a whole list per request). There is deliberately NO fallback to the JXA Reminders scripts:
 # they use "x-apple-reminder://" ids and a position cache, so a silent fallback would reject ids handed out by EventKit and hide a broken
-# install behind 20-second requests. The JXA Reminders scripts stay in ops/ only as reference for what EventKit cannot do (subtasks, tags,
-# sections, attachments); nothing here runs them.
+# install behind 20-second requests. The JXA Reminders scripts stay in ops/ only as reference for what EventKit cannot do (tags,
+# attachments); sections and subtasks are done by the EventKit program itself through the private ReminderKit bridge. Nothing here runs them.
 EVENTKIT_BIN = os.path.join(HERE, "bin", "reminders-eventkit")
 # Notes checklists: a small program built by install.sh like the Reminders one. It is not an operation of its
 # own: run_op() runs it around the Notes operations (see _note_read/_note_create/_note_update below), because
@@ -154,7 +162,8 @@ SHORTCUT_OPS = frozenset({"shortcut_run"})
 HEALTH_SCRIPT = os.path.join(OPS_DIR, "health.py")
 HEALTH_OPS = frozenset(op for op in OPS if op.startswith("health_"))
 EVENTKIT_OPS = frozenset({"reminder_lists", "reminders_list", "reminder_create", "reminder_update", "reminder_complete", "reminder_delete", "reminder_move",
-                          "reminder_list_create", "reminder_list_update", "reminder_list_delete"})
+                          "reminder_list_create", "reminder_list_update", "reminder_list_delete",
+                          "reminder_sections", "reminder_section_create", "reminder_section_set", "reminder_subtasks", "reminder_subtask_create"})
 REMINDERS_GRANT = 'Full Access to Reminders for "iCloud Mac Helper (Reminders)" (System Settings > Privacy & Security > Reminders)'
 OP_FILES = {
     "note_folders": "note_folders.js", "notes_list": "notes_list.js", "note_read": "note_read.js", "note_create": "note_create.js",
@@ -841,6 +850,36 @@ def selftest_write():
         if rid:
             ok, r2, e = run_op("reminder_delete", {"id": rid}, 120)
             step("reminder_delete (url/location cleanup)", ok, None if ok else e)
+
+    # 0.9.7: a section in a scratch list, a reminder moved into it, and a subtask created, read back and completed
+    lid2 = None
+    try:
+        ok, lst, e = run_op("reminder_list_create", {"name": stamp + " sections list"}, 120)
+        if step("reminder_list_create (sections)", ok, None if ok else e):
+            lid2 = lst["id"]
+            ok, sec, e = run_op("reminder_section_create", {"name": "Selftest Section", "list_id": lid2}, 120)
+            if step("reminder_section_create", ok and sec.get("name") == "Selftest Section", None if ok else e):
+                ok, r, e = run_op("reminder_create", {"title": stamp + " sectioned", "list_id": lid2, "section_id": sec["id"]}, 120)
+                step("reminder_create into a section", ok and r.get("section_id") == sec["id"], None if ok else e)
+                if ok:
+                    rid2 = r["id"]
+                    ok, secs, e = run_op("reminder_sections", {"list_id": lid2}, 120)
+                    step("reminder_sections shows the reminder in the section",
+                         ok and any(x["id"] == sec["id"] and rid2 in x.get("reminder_ids", []) for x in secs["sections"]),
+                         None if ok else e)
+                    ok, sub, e = run_op("reminder_subtask_create", {"id": rid2, "title": stamp + " subtask"}, 120)
+                    if step("reminder_subtask_create", ok and sub.get("parent_id") == rid2, None if ok else e):
+                        ok, subs, e = run_op("reminder_subtasks", {"id": rid2}, 120)
+                        step("reminder_subtasks reads it back",
+                             ok and any(x["id"] == sub["id"] and not x["completed"] for x in subs["subtasks"]), None if ok else e)
+                        ok, done, e = run_op("reminder_complete", {"id": sub["id"]}, 120)
+                        step("reminder_complete completes the subtask", ok and done.get("completed") is True, None if ok else e)
+                    ok, r2, e = run_op("reminder_section_set", {"id": rid2, "clear_section": True}, 120)
+                    step("reminder_section_set clear_section", ok and "section_id" not in r2, None if ok else e)
+    finally:
+        if lid2:
+            ok, r2, e = run_op("reminder_list_delete", {"list_id": lid2, "name": stamp + " sections list", "delete_reminders": True}, 120)
+            step("reminder_list_delete (sections cleanup)", ok, None if ok else e)
 
     # 0.5.0: a scratch list holding a repeating reminder with two alerts, completed and listed as done, then list renamed and deleted
     lid = None

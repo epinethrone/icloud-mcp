@@ -56,6 +56,7 @@ def test_arguments_are_validated_strictly(rich_ops):
 def test_the_real_operation_table_is_exactly_the_reminders_notes_and_drive_operations():
     assert set(bridge_mod.OPS) == {"reminder_lists", "reminders_list", "reminder_create", "reminder_update", "reminder_complete", "reminder_delete", "reminder_move",
                                    "reminder_list_create", "reminder_list_update", "reminder_list_delete",
+                                   "reminder_sections", "reminder_section_create", "reminder_section_set", "reminder_subtasks", "reminder_subtask_create",
                                    "note_folders", "notes_list", "note_read", "note_create", "note_delete",
                                    "note_folder_create", "note_move", "note_update", "note_checklist_restore",
                                    "note_attachments", "note_attachment_data", "note_attachment_add",

@@ -5,6 +5,20 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Mac helper 0.9.7: reminders lists have sections, and reminders have subtasks.** New tools
+  `reminders_list_sections` (each section with the ids of its reminders), `reminders_create_section`,
+  `reminders_move_reminder_to_section` (or `section_id`/`section_name` on `reminders_create_reminder`),
+  `reminders_list_subtasks` and `reminders_create_subtask`; `reminders_list_reminders` now shows a subtask's
+  `parent_id` and, when the Mac can read them, a reminder's `section` and `section_id`. EventKit exposes neither
+  feature, so both go through the private ReminderKit bridge the URL field already uses (REMSaveRequest for
+  section creation, section membership and subtask creation; the parent's subtask context for reading subtasks),
+  guarded so an unavailable private API fails the call with a clear message instead of half-applying it. Saved
+  section memberships have no ReminderKit read at all (the change item's memberships are a write-only delta), so
+  they are read, read-only, from the membership JSON ReminderKit itself stores on the list's record; when that
+  store cannot be opened the sections still list, with `memberships_available: false` and no section shown on
+  reminders. A subtask is an ordinary reminder once created, so `reminders_complete_reminder`,
+  `reminders_update_reminder` and `reminders_delete_reminder` work on its id unchanged. Sections and subtasks
+  were previously documented here as having no API behind them; that was true of EventKit only.
 - **Mac helper 0.9.6: notes gain pinning, tags, smart folders and section edits, and a file can be attached.**
   Nine new tools. `notes_create_attachment` attaches a file (up to 7 MiB, its type taken from the filename or
   passed as a UTI) through the notes bridge operation that already existed for the self-test. `notes_update_pin`

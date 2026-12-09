@@ -16,6 +16,7 @@ import Foundation
 import CoreLocation
 import ObjectiveC
 import Darwin
+import SQLite3
 
 // MARK: - Output helpers
 
@@ -206,10 +207,10 @@ func dueISO(_ comps: DateComponents?) -> String? {
 // is no tags field anywhere). EKCalendarItem.url is a real field but the Mac app never shows it (confirmed Apple
 // limitation, 2026-12-08: BRO3886/rem issue #26, go-eventkit): the app's URL field is a REMURLAttachment on the
 // underlying REMReminder in the private ReminderKit framework, written by the bridge below. EKCalendarItem.url is still
-// set as well: iOS does show it, and it is the fallback when the bridge cannot run. Subtasks, flags, assigning a
-// reminder to a person and image attachments have no EventKit API at all: EKReminder has no parent/child, flagged,
-// assignee or attachment property, and EKCalendarItem.attendees is read-only. Those are Reminders-app-only features
-// and are not implemented here.
+// set as well: iOS does show it, and it is the fallback when the bridge cannot run. Flags, assigning a
+// reminder to a person and image attachments have no EventKit API at all: EKReminder has no flagged,
+// assignee or attachment property, and EKCalendarItem.attendees is read-only. Those are not implemented here.
+// Sections and subtasks have no EventKit API either, but ReminderKit does expose them: see the bridge below.
 
 /// A URL for the reminder (EKCalendarItem.url, plus the REMURLAttachment the Mac app shows — see the bridge below).
 /// Only http(s), with a host, at most 2000 characters; anything else is refused rather than stored half-understood.
@@ -384,6 +385,215 @@ func applyTags(_ notes: String?, _ tagsArg: String) -> String {
     return out
 }
 
+// MARK: - ReminderKit sections and subtasks bridge (private API)
+//
+// Sections within a list and subtasks under a reminder are Reminders.app features EventKit never exposes:
+// EKReminder has no parent/child relation and EKCalendar knows nothing of sections. Both do exist in the private
+// ReminderKit framework (the same one the URL bridge above uses), through REMSaveRequest, exactly as the app
+// itself writes them, so changes sync like the app's own:
+//   - a section is created with addListSectionWithDisplayName:toListSectionContextChangeItem: on a save request
+//     for the list, with the section ordering (unsavedSectionIDsOrdering) updated in the same save, as the app does;
+//   - a reminder's section is one REMMembership (member = the reminder's UUID, group = the section's UUID; no
+//     group takes it out of every section) inside a REMMemberships, set as the section context's
+//     unsavedMembershipsOfRemindersInSections for one save;
+//   - a subtask is created with addReminderWithTitle:toReminderSubtaskContextChangeItem: on a save request for the
+//     parent reminder, and read back through the parent's subtaskContext (fetchRemindersWithError:). A subtask is
+//     an ordinary EKReminder once saved, so completing, editing or deleting it uses the normal operations.
+// Every private call is guarded by respondsToSelector/isKindOfClass checks, like the URL bridge. Where no fallback
+// exists (creating a section, a subtask, a membership) the operation fails with a clear message instead of
+// half-applying; the one read with no ReminderKit route at all (saved section memberships: the change item's
+// memberships are a write-only delta and no fetch returns them) degrades to "no section known", never to an error.
+//
+// Reading saved memberships: they live on the list's own record in Reminders' store as a small JSON document
+// ({"memberships":[{"memberID":…,"groupID":…}]}), written there by ReminderKit itself when a membership is saved
+// above. readSectionMemberships() opens that store read-only and parses the JSON. If the store cannot be opened
+// (this binary has no Full Disk Access, the store moved, the schema changed), it returns nil and callers simply
+// report no sections for the reminders, the way an older helper would.
+
+/// Call a private method of the form (id, NSError**) -> id. nil (with the error in `error`) when unavailable or failed.
+func remCallWithError(_ obj: NSObject, _ selectorName: String, _ arg: AnyObject?, _ error: inout NSError?) -> AnyObject? {
+    let sel = NSSelectorFromString(selectorName)
+    guard obj.responds(to: sel), let method = class_getInstanceMethod(type(of: obj), sel) else { return nil }
+    typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?, UnsafeMutablePointer<NSError?>) -> AnyObject?
+    let fn = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+    return fn(obj, sel, arg, &error)
+}
+
+/// Call a private method of the form (NSError**) -> id.
+func remCallWithError0(_ obj: NSObject, _ selectorName: String, _ error: inout NSError?) -> AnyObject? {
+    let sel = NSSelectorFromString(selectorName)
+    guard obj.responds(to: sel), let method = class_getInstanceMethod(type(of: obj), sel) else { return nil }
+    typealias Fn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>) -> AnyObject?
+    let fn = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+    return fn(obj, sel, &error)
+}
+
+/// A standalone REMStore (the URL bridge takes the store from a reminder; section reads for an empty list have no
+/// reminder to take one from). nil when ReminderKit is unavailable.
+func makeREMStore() -> NSObject? {
+    guard reminderKitLoaded, let cls = objc_getClass("REMStore") as? AnyClass,
+          let uninit = (cls as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue() as? NSObject else { return nil }
+    return uninit.perform(NSSelectorFromString("init"))?.takeUnretainedValue() as? NSObject
+}
+
+/// A REMSaveRequest on a store, as in the URL bridge.
+func makeREMSaveRequest(_ remStoreObj: NSObject) -> NSObject? {
+    guard let cls = objc_getClass("REMSaveRequest") as? AnyClass,
+          let uninit = class_createInstance(cls, 0) as? NSObject else { return nil }
+    return uninit.perform(NSSelectorFromString("initWithStore:"), with: remStoreObj)?.takeUnretainedValue() as? NSObject
+}
+
+/// saveSynchronouslyWithError: on a REMSaveRequest. False with the error in `error` when unavailable or failed.
+func remSave(_ saveReq: NSObject, _ error: inout NSError?) -> Bool {
+    let sel = NSSelectorFromString("saveSynchronouslyWithError:")
+    guard saveReq.responds(to: sel), let method = class_getInstanceMethod(type(of: saveReq), sel) else { return false }
+    typealias Fn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>) -> Bool
+    let fn = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+    return fn(saveReq, sel, &error)
+}
+
+/// The UUID string of a ReminderKit object's objectID (for a reminder or a list this is the EventKit id, bare).
+func remUUIDString(_ obj: NSObject) -> String? {
+    guard let oid = obj.perform(NSSelectorFromString("objectID"))?.takeUnretainedValue() as? NSObject,
+          let uuid = oid.perform(NSSelectorFromString("uuid"))?.takeUnretainedValue() as? NSUUID else { return nil }
+    return uuid.uuidString
+}
+
+/// A REMObjectID for an entity ("REMCDList", "REMCDReminder", "REMCDListSection") and a UUID string.
+func remObjectID(entity: String, uuid: String) -> NSObject? {
+    guard let cls = objc_getClass("REMObjectID") as? AnyClass,
+          let url = NSURL(string: "x-apple-reminderkit://\(entity)/\(uuid)") else { return nil }
+    return (cls as AnyObject).perform(NSSelectorFromString("objectIDWithURL:"), with: url)?.takeUnretainedValue() as? NSObject
+}
+
+/// The REMList for an EventKit list id, through a standalone store.
+func fetchREMList(_ remStoreObj: NSObject, listUUID: String) -> NSObject? {
+    guard let oid = remObjectID(entity: "REMCDList", uuid: listUUID) else { return nil }
+    var err: NSError?
+    return remCallWithError(remStoreObj, "fetchListWithObjectID:error:", oid as AnyObject, &err) as? NSObject
+}
+
+/// The sections of a list: [{id, name}] in the order ReminderKit returns them (creation order). nil when the
+/// bridge is unavailable; an empty array when the list simply has no sections.
+func fetchREMSections(_ remStoreObj: NSObject, listUUID: String) -> [[String: Any]]? {
+    guard let oid = remObjectID(entity: "REMCDList", uuid: listUUID) else { return nil }
+    var err: NSError?
+    guard let sections = remCallWithError(remStoreObj, "fetchListSectionsWithListObjectID:error:", oid as AnyObject, &err) as? NSArray else { return nil }
+    var out: [[String: Any]] = []
+    for case let s as NSObject in sections {
+        guard let id = remUUIDString(s), let name = s.perform(NSSelectorFromString("displayName"))?.takeUnretainedValue() as? String else { continue }
+        out.append(["id": id, "name": name])
+    }
+    return out
+}
+
+/// The saved section memberships of one list, from Reminders' own store (see the note above): reminder id ->
+/// section id. nil when the store cannot be read; reminders absent from the map are in no section, and a
+/// membership with no group is the app's own "moved out of every section" record, also no section.
+func readSectionMemberships(listUUID: String) -> [String: String]? {
+    let dir = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Group Containers/group.com.apple.reminders/Container_v1/Stores")
+    guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return nil }
+    let hexID = listUUID.replacingOccurrences(of: "-", with: "").uppercased()
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    for name in files where name.hasPrefix("Data-") && name.hasSuffix(".sqlite") {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dir.appendingPathComponent(name).path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = db else { continue }
+        var stmt: OpaquePointer?
+        let sql = "SELECT ZMEMBERSHIPSOFREMINDERSINSECTIONSASDATA FROM ZREMCDBASELIST WHERE hex(ZIDENTIFIER) = ?"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt = stmt else { sqlite3_close(db); continue }
+        sqlite3_bind_text(stmt, 1, hexID, -1, transient)
+        var found: [String: String]? = nil
+        if sqlite3_step(stmt) == SQLITE_ROW {
+            if let blob = sqlite3_column_blob(stmt, 0) {
+                let data = Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 0)))
+                if let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                   let entries = doc["memberships"] as? [[String: Any]] {
+                    var map: [String: String] = [:]
+                    for e in entries {
+                        guard let member = e["memberID"] as? String, (e["isObsolete"] as? Bool) != true else { continue }
+                        if let group = e["groupID"] as? String { map[member] = group }
+                    }
+                    found = map
+                }
+            } else {
+                found = [:]                      // the list exists in this store and has no memberships at all
+            }
+        }
+        sqlite3_finalize(stmt)
+        sqlite3_close(db)
+        if let found = found { return found }
+    }
+    return nil
+}
+
+/// The sections of a list plus each section's reminder ids, for the section operations. Fails when the private
+/// bridge cannot run: there is no EventKit fallback for sections at all.
+func sectionsForList(_ list: EKCalendar) -> (sections: [[String: Any]], membershipsAvailable: Bool) {
+    guard let remStoreObj = makeREMStore(), let sections = fetchREMSections(remStoreObj, listUUID: list.calendarIdentifier) else {
+        fail("sections are not available: the private ReminderKit bridge could not run on this Mac (the list itself is fine; sections are a Reminders.app feature EventKit does not expose)")
+    }
+    let memberships = readSectionMemberships(listUUID: list.calendarIdentifier)
+    var out = sections
+    for i in out.indices {
+        let sid = out[i]["id"] as? String
+        out[i]["reminder_ids"] = memberships.map { m in m.filter { $0.value == sid }.map { $0.key }.sorted() } ?? []
+    }
+    return (out, memberships != nil)
+}
+
+/// Section names and memberships for one list, for annotating a reminder list view. nil when the bridge or the
+/// store read is unavailable: the list view then simply shows no sections, and never fails over them.
+func softSectionInfo(listUUID: String) -> (names: [String: String], memberships: [String: String])? {
+    guard let remStoreObj = makeREMStore(), let sections = fetchREMSections(remStoreObj, listUUID: listUUID),
+          let memberships = readSectionMemberships(listUUID: listUUID) else { return nil }
+    var names: [String: String] = [:]
+    for s in sections { if let id = s["id"] as? String, let n = s["name"] as? String { names[id] = n } }
+    return (names, memberships)
+}
+
+/// Resolve a section of a list by id or by exact name (names can repeat: an ambiguous name fails, like list names).
+func findSection(_ sections: [[String: Any]], id: String?, name: String?) -> [String: Any] {
+    if let id = id {
+        guard let s = sections.first(where: { ($0["id"] as? String) == bareId(id) }) else { fail("section not found (-1728)") }
+        return s
+    }
+    if let name = name {
+        let hits = sections.filter { ($0["name"] as? String) == name }
+        if hits.isEmpty { fail("section not found (-1728): \(name)") }
+        if hits.count > 1 { fail("several sections are named '\(name)'; pass section_id (from reminders_list_sections) to choose one") }
+        return hits[0]
+    }
+    fail("section_id or section is required")
+}
+
+/// Put one reminder into a section (or, with sectionUUID nil, out of every section) through a REMSaveRequest.
+/// False when the bridge cannot run or the save fails; the caller decides how to report it.
+func writeSectionMembership(remStoreObj: NSObject, remList: NSObject, reminderUUID: String, sectionUUID: String?) -> Bool {
+    guard let saveReq = makeREMSaveRequest(remStoreObj),
+          let listChange = saveReq.perform(NSSelectorFromString("updateList:"), with: remList)?.takeUnretainedValue() as? NSObject,
+          let context = listChange.perform(NSSelectorFromString("sectionsContextChangeItem"))?.takeUnretainedValue() as? NSObject,
+          let membershipCls = objc_getClass("REMMembership") as? AnyClass,
+          let membershipsCls = objc_getClass("REMMemberships") as? AnyClass,
+          let memberUUID = NSUUID(uuidString: reminderUUID) else { return false }
+    let groupUUID = sectionUUID.flatMap { NSUUID(uuidString: $0) }
+    if sectionUUID != nil && groupUUID == nil { return false }
+    let allocSel = NSSelectorFromString("alloc")
+    guard let uninit = (membershipCls as AnyObject).perform(allocSel)?.takeUnretainedValue() as? NSObject else { return false }
+    let initSel = NSSelectorFromString("initWithMemberIdentifier:groupIdentifier:isObsolete:modifiedOn:")
+    guard let method = class_getInstanceMethod(membershipCls, initSel) else { return false }
+    typealias InitFn = @convention(c) (AnyObject, Selector, NSUUID?, NSUUID?, Bool, NSDate) -> AnyObject?
+    let initFn = unsafeBitCast(method_getImplementation(method), to: InitFn.self)
+    guard let membership = initFn(uninit, initSel, memberUUID, groupUUID, false, NSDate()) else { return false }
+    guard let msUninit = (membershipsCls as AnyObject).perform(allocSel)?.takeUnretainedValue() as? NSObject,
+          let memberships = msUninit.perform(NSSelectorFromString("initWithMemberships:"), with: [membership])?.takeUnretainedValue() as? NSObject else { return false }
+    let setSel = NSSelectorFromString("setUnsavedMembershipsOfRemindersInSections:")
+    guard context.responds(to: setSel) else { return false }
+    _ = context.perform(setSel, with: memberships)
+    var err: NSError?
+    return remSave(saveReq, &err)
+}
+
 // MARK: - Lists and reminders
 
 func allLists() -> [EKCalendar] { store.calendars(for: .reminder) }
@@ -413,6 +623,9 @@ func reminderJSON(_ r: EKReminder) -> [String: Any] {
             "due": jsonOrNull(dueISO(r.dueDateComponents)), "priority": r.priority,
             "list": r.calendar.title, "list_id": r.calendar.calendarIdentifier, "account": r.calendar.source.title]
     if let u = readURLAttachment(from: r) ?? r.url?.absoluteString { out["url"] = u }
+    if let rem = remReminder(from: r),
+       let parent = rem.perform(NSSelectorFromString("parentReminder"))?.takeUnretainedValue() as? NSObject,
+       let pid = remUUIDString(parent) { out["parent_id"] = pid }
     if let rule = r.recurrenceRules?.first { out["repeat"] = ruleText(rule) }
     let alerts: [[String: Any]] = (r.alarms ?? []).compactMap { a in
         if let loc = locationJSON(a) { return ["location": loc] }
@@ -619,7 +832,22 @@ case "reminders_list":
         }
     let limit = max(1, (args["limit"] as? Int) ?? 50)
     let rows = keyed.map { $0.r } + done                     // active first (soonest due), then completed (newest first)
-    printJSON(["reminders": rows.prefix(limit).map { reminderJSON($0) }])   // no "cached" key: every read is live
+    var sectionInfo: [String: (names: [String: String], memberships: [String: String])] = [:]
+    var sectionInfoTried: Set<String> = []
+    let outRows = rows.prefix(limit).map { r -> [String: Any] in
+        var row = reminderJSON(r)
+        let lid = r.calendar.calendarIdentifier
+        if !sectionInfoTried.contains(lid) {
+            sectionInfoTried.insert(lid)
+            if let info = softSectionInfo(listUUID: lid) { sectionInfo[lid] = info }
+        }
+        if let info = sectionInfo[lid], let sid = info.memberships[bareId(r.calendarItemIdentifier)] {
+            row["section_id"] = sid
+            if let n = info.names[sid] { row["section"] = n }
+        }
+        return row
+    }
+    printJSON(["reminders": outRows])                        // no "cached" key: every read is live
 
 case "reminder_create":
     ensureAccess()
@@ -632,6 +860,10 @@ case "reminder_create":
     var notes = args["notes"] as? String
     if let tagsArg = args["tags"] as? String { notes = applyTags(notes, tagsArg) }
     let list = findList(id: args["list_id"] as? String, name: args["list"] as? String)
+    var sectionTarget: [String: Any]? = nil
+    if (args["section_id"] as? String) != nil || (args["section"] as? String) != nil {
+        sectionTarget = findSection(sectionsForList(list).sections, id: args["section_id"] as? String, name: args["section"] as? String)   // resolved BEFORE anything is created
+    }
     let r = EKReminder(eventStore: store)
     r.title = title
     r.calendar = list
@@ -655,7 +887,19 @@ case "reminder_create":
         _ = writeURLAttachment(fresh, urlString)
         saved = findReminder(id: bareId(r.calendarItemIdentifier))
     }
-    printJSON(reminderJSON(saved))
+    var createdOut = reminderJSON(saved)
+    if let target = sectionTarget, let sid = target["id"] as? String {
+        // The membership is a second, ReminderKit save (see the bridge note): the section was resolved before the
+        // reminder existed, so a failure here is reported plainly rather than leaving the caller guessing.
+        guard let rem = remReminder(from: saved), let remStoreObj = remStore(from: rem),
+              let remList = rem.perform(NSSelectorFromString("list"))?.takeUnretainedValue() as? NSObject,
+              writeSectionMembership(remStoreObj: remStoreObj, remList: remList, reminderUUID: bareId(saved.calendarItemIdentifier), sectionUUID: sid) else {
+            fail("the reminder was created, but putting it in the section '\(target["name"] as? String ?? sid)' failed: the private ReminderKit bridge could not save the section membership")
+        }
+        createdOut["section_id"] = sid
+        if let n = target["name"] as? String { createdOut["section"] = n }
+    }
+    printJSON(createdOut)
 
 case "reminder_update":
     ensureAccess()
@@ -803,6 +1047,117 @@ case "reminder_list_delete":
     }
     do { try store.removeCalendar(list, commit: true) } catch { fail("could not delete the list: \(error.localizedDescription)") }
     printJSON(["deleted": true, "name": list.title, "reminders_deleted": count])
+
+case "reminder_sections":
+    ensureAccess()
+    let list = findList(id: args["list_id"] as? String, name: args["list"] as? String)
+    let info = sectionsForList(list)
+    printJSON(["list": list.title, "list_id": list.calendarIdentifier, "account": list.source.title,
+               "sections": info.sections, "memberships_available": info.membershipsAvailable])
+
+case "reminder_section_create":
+    ensureAccess()
+    guard let name = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { fail("name is required") }
+    let list = findList(id: args["list_id"] as? String, name: args["list"] as? String)
+    guard let remStoreObj = makeREMStore(), let remList = fetchREMList(remStoreObj, listUUID: list.calendarIdentifier) else {
+        fail("sections are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    let existing = fetchREMSections(remStoreObj, listUUID: list.calendarIdentifier) ?? []
+    if existing.contains(where: { ($0["name"] as? String)?.lowercased() == name.lowercased() }) {
+        fail("there is already a section called '\(name)' in '\(list.title)'")
+    }
+    guard let saveReq = makeREMSaveRequest(remStoreObj),
+          let listChange = saveReq.perform(NSSelectorFromString("updateList:"), with: remList)?.takeUnretainedValue() as? NSObject,
+          let context = listChange.perform(NSSelectorFromString("sectionsContextChangeItem"))?.takeUnretainedValue() as? NSObject else {
+        fail("sections are not available for the list '\(list.title)' (its account does not support them)")
+    }
+    let addSel = NSSelectorFromString("addListSectionWithDisplayName:toListSectionContextChangeItem:")
+    guard saveReq.responds(to: addSel),
+          let change = saveReq.perform(addSel, with: name as NSString, with: context)?.takeUnretainedValue() as? NSObject,
+          let newID = remUUIDString(change) else { fail("could not create the section") }
+    // The app maintains the section ordering explicitly: existing sections in their current order, the new one last.
+    var ordering: [AnyObject] = []
+    var orderingOK = true
+    for s in existing {
+        if let sid = s["id"] as? String, let oid = remObjectID(entity: "REMCDListSection", uuid: sid) { ordering.append(oid as AnyObject) } else { orderingOK = false }
+    }
+    if let oid = remObjectID(entity: "REMCDListSection", uuid: newID) { ordering.append(oid as AnyObject) } else { orderingOK = false }
+    if orderingOK {
+        _ = context.perform(NSSelectorFromString("setUnsavedSectionIDsOrdering:"), with: ordering)
+        _ = context.perform(NSSelectorFromString("setShouldUpdateSectionsOrdering:"), with: NSNumber(value: true))
+    }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not create the section: \(saveErr?.localizedDescription ?? "the save failed")") }
+    printJSON(["id": newID, "name": name, "list": list.title, "list_id": list.calendarIdentifier])
+
+case "reminder_section_set":
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    let clear = (args["clear_section"] as? Bool) == true
+    guard clear || (args["section_id"] as? String) != nil || (args["section"] as? String) != nil else { fail("section_id, section or clear_section is required") }
+    let r = findReminder(id: id)
+    var target: [String: Any]? = nil
+    if !clear {
+        target = findSection(sectionsForList(r.calendar).sections, id: args["section_id"] as? String, name: args["section"] as? String)
+    }
+    guard let rem = remReminder(from: r), let remStoreObj = remStore(from: rem),
+          let remList = rem.perform(NSSelectorFromString("list"))?.takeUnretainedValue() as? NSObject else {
+        fail("sections are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    let targetID = target?["id"] as? String
+    guard writeSectionMembership(remStoreObj: remStoreObj, remList: remList, reminderUUID: bareId(r.calendarItemIdentifier), sectionUUID: targetID) else {
+        fail("could not save the section membership: the private ReminderKit bridge failed")
+    }
+    var out = reminderJSON(r)
+    if let target = target, let sid = targetID {
+        out["section_id"] = sid
+        if let n = target["name"] as? String { out["section"] = n }
+    }
+    printJSON(out)
+
+case "reminder_subtasks":
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    let r = findReminder(id: id)
+    guard let rem = remReminder(from: r),
+          let context = rem.perform(NSSelectorFromString("subtaskContext"))?.takeUnretainedValue() as? NSObject else {
+        fail("subtasks are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    var err: NSError?
+    guard let subs = remCallWithError0(context, "fetchRemindersWithError:", &err) as? NSArray else {
+        fail("could not read the subtasks: \(err?.localizedDescription ?? "the private ReminderKit bridge failed")")
+    }
+    var out: [[String: Any]] = []
+    for case let s as NSObject in subs {
+        guard let sid = remUUIDString(s), let ek = store.calendarItem(withIdentifier: sid) as? EKReminder else { continue }
+        out.append(reminderJSON(ek))
+    }
+    printJSON(["id": bareId(r.calendarItemIdentifier), "subtasks": out])
+
+case "reminder_subtask_create":
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    guard let title = args["title"] as? String, !title.isEmpty else { fail("title is required") }
+    let comps = (args["due"] as? String).map(dueComponents)  // validate before creating anything
+    let parent = findReminder(id: id)
+    guard let rem = remReminder(from: parent), let remStoreObj = remStore(from: rem),
+          let saveReq = makeREMSaveRequest(remStoreObj),
+          let parentChange = saveReq.perform(NSSelectorFromString("updateReminder:"), with: rem)?.takeUnretainedValue() as? NSObject,
+          let context = parentChange.perform(NSSelectorFromString("subtaskContext"))?.takeUnretainedValue() as? NSObject else {
+        fail("subtasks are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    let addSel = NSSelectorFromString("addReminderWithTitle:toReminderSubtaskContextChangeItem:")
+    guard saveReq.responds(to: addSel),
+          let change = saveReq.perform(addSel, with: title as NSString, with: context)?.takeUnretainedValue() as? NSObject,
+          let newID = remUUIDString(change) else { fail("could not create the subtask") }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not create the subtask: \(saveErr?.localizedDescription ?? "the save failed")") }
+    let sub = findReminder(id: newID)
+    if let notes = args["notes"] as? String { sub.notes = notes }
+    if let priority = args["priority"] as? Int { sub.priority = priority }
+    if let comps = comps { sub.dueDateComponents = comps }
+    if args["notes"] as? String != nil || args["priority"] as? Int != nil || comps != nil { saveOrFail(sub) }
+    printJSON(reminderJSON(findReminder(id: newID)))
 
 case "reminder_url_attachment":
     // Diagnostic only (not exposed by the server): reads the REMURLAttachment directly, so a test can tell the
