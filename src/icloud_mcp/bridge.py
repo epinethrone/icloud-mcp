@@ -59,6 +59,8 @@ OP_MIN_HELPER: dict[str, str] = {
     # 0.9.3: restoring a note from its backup (the helper runs it itself when a checklist rewrite
     # cannot be completed; it is listed so the two operation tables agree)
     "note_checklist_restore": "0.9.3",
+    # 0.9.4: listing and fetching a note's attachments, through the helper's notes bridge
+    "note_attachments": "0.9.4", "note_attachment_data": "0.9.4", "note_attachment_add": "0.9.4",
     # 0.9.0: URL, tags and location alarms on reminders
     **{f"{op}.{arg}": "0.9.0" for op, args in (("reminder_create", ("url", "tags", "location_latitude", "location_longitude",
                                                      "location_title", "location_radius_meters", "location_proximity")),
@@ -119,6 +121,10 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
     "note_update": {"id": ("str", True, 500), "title": ("str", True, 500), "expected_hash": ("str", True, 8), "text": ("str", True, 100000),
                     "mode": ("str", True, 7), "format": ("str", False, 8)},
     "note_checklist_restore": {"id": ("str", True, 500), "title": ("str", True, 500)},
+    # Notes attachments: answered by the Mac helper's notes bridge itself (attachment bytes are not in a note's body)
+    "note_attachments": {"id": ("str", True, 500)},
+    "note_attachment_data": {"id": ("str", True, 500), "attachment_id": ("str", True, 100), "max_bytes": ("int", False, 7340032)},
+    "note_attachment_add": {"id": ("str", True, 500), "uti": ("str", True, 200), "filename": ("str", True, 500), "content_base64": ("str", True, 10000000)},
     # iCloud Drive (paths are relative to the Drive; see ops/drive.py)
     "drive_list": {"path": ("str", False, 1000), "include_hidden": ("bool", False, 0), "limit": ("int", False, 1000)},
     "drive_search": {"query": ("str", True, 200), "path": ("str", False, 1000), "limit": ("int", False, 200)},

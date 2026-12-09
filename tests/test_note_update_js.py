@@ -12,12 +12,14 @@ pytestmark = pytest.mark.skipif(not shutil.which("osascript"), reason="JXA needs
 HARNESS = r"""
 function fakeNote(o) {
   var n = { _id: o.id || "x-coredata://N/ICNote/p1", _name: o.name || "Shopping", _body: o.body || "<h1>Shopping</h1><div>milk</div>",
-            _plain: o.plain !== undefined ? o.plain : "Shopping\nmilk", _locked: !!o.locked, _att: o.att || 0, _folder: o.folder || "Notes" };
+            _plain: o.plain !== undefined ? o.plain : "Shopping\nmilk", _locked: !!o.locked, _att: o.att || 0, _folder: o.folder || "Notes",
+            _drop: o.dropAtt ? "always" : (o.dropAttOnce ? "once" : null), _dropped: false };
   var note = { id: function () { return n._id; }, name: function () { return n._name; }, plaintext: function () { return n._plain; },
                body: function () { return n._body; }, passwordProtected: function () { return n._locked; },
                attachments: function () { return new Array(n._att); }, container: function () { return { name: function () { return n._folder; } }; } };
   Object.defineProperty(note, "body", { get: function () { return function () { return n._body; }; },
-    set: function (v) { n._body = v; n._plain = v.replace(/<\/div><div>|<\/h1>/g, "\n").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); } });
+    set: function (v) { if (n._drop && !(n._drop === "once" && n._dropped)) { n._dropped = true; v = v.replace(/<object\b[^>]*>[\s\S]*?<\/object>/g, ""); }
+                        n._body = v; n._plain = v.replace(/<\/div><div>|<\/h1>/g, "\n").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); } });
   return { note: note, state: n };
 }
 function runCase(c) {
@@ -156,3 +158,75 @@ def test_if_notes_cannot_answer_the_safety_checks_nothing_is_changed():
                         "expected_hash": "CURRENT", "text": "x", "mode": "append"}}])], capture_output=True, text=True, timeout=30)
     (r,) = json.loads(p.stdout)
     assert not r["ok"] and "could not check the note for attachments" in r["error"] and r["body"] == "<h1>Shopping</h1><div>milk</div>"
+
+
+# ------------------------------------------------------------------ attachments: carried over, never dropped
+ATT_BLOCK = '<div><object type="application/x-apple-msg-attachment" data="photo.jpg"></object></div>'
+ATT_NOTE = {"body": "<h1>Shopping</h1><div>milk</div>" + ATT_BLOCK + "<div>eggs</div>", "plain": "Shopping\nmilk\neggs", "att": 1}
+
+
+def _att_case(text, mode="append", fmt=None, note=None, expected="CURRENT", **kw):
+    args = {"id": "i", "title": "Shopping", "expected_hash": expected, "text": text, "mode": mode}
+    if fmt:
+        args["format"] = fmt
+    args.update(kw)
+    return {"note": note if note is not None else ATT_NOTE, "args": args}
+
+
+def test_append_keeps_the_attachment_block_byte_for_byte():
+    (r,) = run_cases([_att_case("bread")])
+    assert r["ok"], r
+    assert r["body"] == ATT_NOTE["body"] + "<div>bread</div>"
+    assert r["result"]["attachments_preserved"] == 1
+
+
+def test_markdown_replace_puts_the_block_where_the_attachment_line_stands():
+    (r,) = run_cases([_att_case("milk\n\n[attachment]\n\neggs", mode="replace", fmt="markdown", expected="CURRENT_MD")])
+    assert r["ok"], r
+    assert r["body"] == "<h1>Shopping</h1><div>milk</div>" + ATT_BLOCK + "<div>eggs</div>"
+
+
+def test_markdown_replace_without_an_attachment_line_keeps_it_at_the_end():
+    (r,) = run_cases([_att_case("just text", mode="replace", fmt="markdown", expected="CURRENT_MD")])
+    assert r["ok"], r
+    assert r["body"] == "<h1>Shopping</h1><div>just text</div>" + ATT_BLOCK
+
+
+def test_plain_replace_keeps_the_attachment_at_the_end():
+    (r,) = run_cases([_att_case("just text", mode="replace")])
+    assert r["ok"], r
+    assert r["body"] == "<h1>Shopping</h1><div>just text</div>" + ATT_BLOCK
+
+
+def test_more_attachment_lines_than_attachments_is_refused():
+    (r,) = run_cases([_att_case("[attachment]\n\n[attachment]", mode="replace", fmt="markdown", expected="CURRENT_MD")])
+    assert not r["ok"] and "more '[attachment]' lines" in r["error"] and r["body"] == ATT_NOTE["body"]
+
+
+def test_an_attachment_line_in_an_append_is_refused():
+    (r,) = run_cases([_att_case("[attachment]", mode="append", fmt="markdown", expected="CURRENT_MD")])
+    assert not r["ok"] and "keeps the note's attachments where they are" in r["error"] and r["body"] == ATT_NOTE["body"]
+
+
+def test_an_attachment_inside_other_content_is_refused():
+    note = {"body": '<h1>Shopping</h1><div>look <object type="application/x-apple-msg-attachment" data="photo.jpg"></object> here</div>',
+            "plain": "Shopping\nlook here", "att": 1}
+    (r,) = run_cases([_att_case("bread", note=note)])
+    assert not r["ok"] and "inside other content" in r["error"] and r["body"] == note["body"]
+
+
+def test_a_count_the_bridge_disagrees_with_is_refused():
+    (r,) = run_cases([_att_case("bread", attachments_expected=2)])
+    assert not r["ok"] and "could be found in its text" in r["error"] and r["body"] == ATT_NOTE["body"]
+
+
+def test_when_notes_drops_the_attachment_the_old_body_is_put_back():
+    note = dict(ATT_NOTE, dropAttOnce=True)
+    (r,) = run_cases([_att_case("bread", note=note)])
+    assert not r["ok"] and "old text was put back" in r["error"] and r["body"] == ATT_NOTE["body"]
+
+
+def test_when_even_the_restore_loses_it_the_error_says_so():
+    note = dict(ATT_NOTE, dropAtt=True)
+    (r,) = run_cases([_att_case("bread", note=note)])
+    assert not r["ok"] and "may have lost an attachment" in r["error"]
