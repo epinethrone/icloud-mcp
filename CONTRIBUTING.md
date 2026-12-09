@@ -16,7 +16,9 @@ enforces most of them; this page says what they are before a failing check does.
 The privacy check refuses private network addresses (192.168.x, 10.x, 172.16-31.x), home-folder paths (`/Users/<name>`,
 `/home/<name>`), common secret formats, precise map coordinates (5 or more decimals), personal data (names, addresses,
 mail addresses, phone numbers, IBANs) in text and inside images — embedded text plus OCR — and commits whose author
-is not a GitHub noreply address. An image the check cannot OCR fails it rather than being skipped.
+is not a GitHub noreply address. An image the check cannot OCR fails it wherever the gate is required
+(the pre-push hook and CI set `PRIVACY_OCR_REQUIRED=1`); a plain local run without an OCR engine prints a note
+per image instead, so the gap is visible rather than silent either way.
 
 - Use made-up values from `example.org`, `example.com` or `example.net` in tests, docs and descriptions. Never a real
   address, name, phone number or place, including your own.

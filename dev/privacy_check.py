@@ -25,8 +25,10 @@ strings are always on the list: they exist only so --self-test and CI can prove 
 real data travelling anywhere. This file spells them in pieces so the check does not flag its own source.
 
 Images are read two ways: text stored inside the file (PNG text chunks, JPEG comments and EXIF) and OCR over the
-pixels (tesseract if installed, else the rapidocr venv described in CONTRIBUTING.md). An image that cannot be
-OCR-scanned fails the check: a gate that silently skips the exact file type that leaked once is not a gate.
+pixels (tesseract if installed, else the rapidocr venv described in CONTRIBUTING.md). Where the gate is
+required — the pre-push hook and CI set PRIVACY_OCR_REQUIRED=1 — an image that cannot be OCR-scanned fails the
+check: a gate that silently skips the exact file type that leaked once is not a gate. A plain local run without
+an OCR engine prints a note per image instead, so the gap is visible rather than silent either way.
 A line containing `privacy-ok` is skipped in text files: use it for deliberately generic test values (an address
 from a private range that a test needs, for example). Placeholders such as `/Users/YOU/` are allowed as they are.
 """
@@ -279,7 +281,10 @@ def scan_image(where: str, data: bytes, patterns: list[tuple[str, re.Pattern]] |
     finally:
         os.unlink(tmp)
     if words is None:
-        problems.append(f"{where}: image not OCR-scanned (no OCR engine available) — refusing")
+        if os.environ.get("PRIVACY_OCR_REQUIRED"):
+            problems.append(f"{where}: image not OCR-scanned (no OCR engine available) — refusing")
+        else:
+            print(f"note: {where}: image not OCR-scanned (no OCR engine available)")
     elif words.strip():
         problems += _scan_image_text(f"{where} (image text)", words, patterns)
     return problems

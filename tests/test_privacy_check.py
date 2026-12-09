@@ -78,8 +78,15 @@ def test_scan_image_reads_embedded_text(monkeypatch):
 
 def test_scan_image_fails_closed_without_an_ocr_engine(monkeypatch):
     monkeypatch.setattr(pc, "ocr_text", lambda path: None)
+    monkeypatch.setenv("PRIVACY_OCR_REQUIRED", "1")
     hits = pc.scan_image("x.png", _png_with_text("nothing to see"))
     assert any("not OCR-scanned" in h for h in hits)
+
+
+def test_scan_image_without_engine_only_notes_when_not_required(monkeypatch):
+    monkeypatch.setattr(pc, "ocr_text", lambda path: None)
+    monkeypatch.delenv("PRIVACY_OCR_REQUIRED", raising=False)
+    assert pc.scan_image("x.png", _png_with_text("nothing to see")) == []
 
 
 def test_scan_image_survives_ocr_line_splits(monkeypatch):
