@@ -398,6 +398,18 @@ def _text(comp: icalendar.Component, key: str) -> str | None:
     return None if v is None else str(v)
 
 
+def _import_uid(comp: icalendar.Component) -> str:
+    """The uid an imported event is stored under: its own when it has one. An event without one (rare; the format
+    requires a uid) gets one derived from its contents — everything but the DTSTAMP, which changes between exports of
+    the same event — so importing the same file twice still finds it and skips it, instead of duplicating it."""
+    uid = _text(comp, "uid")
+    if uid:
+        return uid
+    raw = comp.to_ical().decode("utf-8", "replace")
+    stable = "\n".join(line for line in raw.splitlines() if not line.startswith("DTSTAMP"))
+    return f"{uuid.uuid5(uuid.NAMESPACE_URL, f'icloud-mcp:import:{stable}')}@icloud-mcp"
+
+
 def _dt(comp: icalendar.Component, key: str) -> Any:
     """A date property's value, or None when it is missing or unreadable. icalendar keeps a malformed date (a stranger's
     invitation can carry one) as a placeholder that raises on access."""
@@ -1417,7 +1429,7 @@ class CalendarService:
             raise CalendarError(f"That file holds {len(events)} events; import at most 200 at a time.")
         groups: dict[str, list[icalendar.Component]] = {}
         for comp in events:
-            groups.setdefault(_text(comp, "uid") or f"{uuid.uuid4()}@icloud-mcp", []).append(comp)
+            groups.setdefault(_import_uid(comp), []).append(comp)
         with self._principal() as p:
             cals = self._pick(p, calendar)
             if not cals:

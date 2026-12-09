@@ -133,6 +133,29 @@ def test_round_trip_export_import_export(make_svc):
     assert uids == ["one-off", "series-1"]
 
 
+UID_LESS = """BEGIN:VCALENDAR\r
+VERSION:2.0\r
+PRODID:-//x//EN\r
+BEGIN:VEVENT\r
+DTSTAMP:20261201T100000Z\r
+DTSTART:20261222T090000\r
+DTEND:20261222T100000\r
+SUMMARY:No uid here\r
+END:VEVENT\r
+END:VCALENDAR\r
+"""
+
+
+def test_import_of_a_uid_less_file_still_dedupes(make_svc):
+    """An event without a uid gets one derived from its contents, so importing the same file twice adds nothing."""
+    cal = Cal("Calendar")
+    s = make_svc(cal)
+    assert s.import_events(UID_LESS, confirm=True)["created"] == 1
+    again = s.import_events(UID_LESS)
+    assert again["would_create"] == 0 and again["already_on_calendar"] == 1
+    assert len(cal.saved) == 1
+
+
 def test_import_refuses_files_it_cannot_use(make_svc):
     s = make_svc(Cal("Calendar"))
     with pytest.raises(CalendarError, match="not a readable iCalendar"):
