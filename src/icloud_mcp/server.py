@@ -2175,6 +2175,214 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                     Returns: {created: the subtask} with its new id and parent_id. Errors: parent not found, an invalid due date, or the Mac helper being offline: tell the user instead of retrying."""
                     return {"created": bridge.call("reminder_subtask_create", _given(id=parent_id, title=title, notes=notes, due=due, priority=priority))}
 
+                @tool(annotations=_IDEMPOTENT_WRITE)
+                @_guard(lane="mac")
+                def reminders_update_flagged(
+                    id: Annotated[str, _d("Reminder id from reminders_list_reminders.")],
+                    flagged: Annotated[bool, _d("true = flag it, false = clear the flag.")],
+                ) -> dict[str, Any]:
+                    """Flag or unflag one reminder, on the owner's Mac; the flag syncs to their devices and shows in the Reminders app and the Flagged smart list.
+
+                    Use when: the owner wants a reminder marked as important in the app's own way, or the flag cleared. Not for priority (use reminders_update_reminder's priority) or for the Urgent state (use reminders_update_urgent).
+                    Parameters: id from reminders_list_reminders; flagged is the state to set, so repeating the same call changes nothing.
+                    Behavior: idempotent. Goes through the private ReminderKit bridge (EventKit has no flagged state); needs Mac helper 0.9.8 or newer. reminders_list_reminders shows the state as flagged.
+                    Returns: {reminder} with every field as reminders_list_reminders shows it, flagged set as asked. Errors: reminder not found, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"reminder": bridge.call("reminder_set_flagged", {"id": id, "flagged": flagged})}
+
+                @tool(annotations=_IDEMPOTENT_WRITE)
+                @_guard(lane="mac")
+                def reminders_update_urgent(
+                    id: Annotated[str, _d("Reminder id from reminders_list_reminders.")],
+                    urgent: Annotated[bool, _d("true = mark Urgent, false = clear it.")],
+                ) -> dict[str, Any]:
+                    """Set or clear a reminder's Urgent state (the macOS 26 alarm state that breaks through Focus), on the owner's Mac; it syncs to their devices.
+
+                    Use when: the owner calls a reminder urgent in that specific Reminders sense. Not for ordinary importance (use the flag or priority instead).
+                    Parameters: id from reminders_list_reminders; urgent is the state to set, so repeating the same call changes nothing.
+                    Behavior: idempotent. Goes through the private ReminderKit bridge; needs Mac helper 0.9.8 or newer and a Mac on macOS 26 or newer. reminders_list_reminders shows the state as urgent.
+                    Returns: {reminder} with every field as reminders_list_reminders shows it, urgent set as asked. Errors: reminder not found, the Mac too old for Urgent, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"reminder": bridge.call("reminder_set_urgent", {"id": id, "urgent": urgent})}
+
+                @tool(annotations=_IDEMPOTENT_WRITE)
+                @_guard(lane="mac")
+                def reminders_update_list_pinned(
+                    pinned: Annotated[bool, _d("true = pin the list, false = unpin it.")],
+                    list_name: Annotated[str | None, _d("The list (name from reminders_list_lists).")] = None,
+                    list_id: Annotated[str | None, _d("The list, by id from reminders_list_lists (use it when a name is not unique).")] = None,
+                ) -> dict[str, Any]:
+                    """Pin or unpin one Reminders list, on the owner's Mac; a pinned list stays at the top of the app's list view and syncs to their devices.
+
+                    Use when: the owner wants a list kept at the top, or a pin removed. Not for a smart list (those are pinned the same way only in the app) or for reordering reminders.
+                    Parameters: list_id wins over list_name; omit both for the default list. pinned is the state to set, so repeating is safe.
+                    Behavior: idempotent. Goes through the private ReminderKit bridge (EventKit cannot pin a list); needs Mac helper 0.9.8 or newer. reminders_list_lists shows the state as pinned.
+                    Returns: {list: {id, name, account, pinned}}. Errors: unknown or ambiguous list, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"list": bridge.call("reminder_list_set_pinned", _given(list=list_name, list_id=list_id, pinned=pinned))}
+
+                @tool(annotations=_IDEMPOTENT_WRITE)
+                @_guard(lane="mac")
+                def reminders_update_list_groceries(
+                    groceries: Annotated[bool, _d("true = make it a Groceries list (items are auto-categorised into sections), false = back to a plain list.")],
+                    list_name: Annotated[str | None, _d("The list (name from reminders_list_lists).")] = None,
+                    list_id: Annotated[str | None, _d("The list, by id from reminders_list_lists (use it when a name is not unique).")] = None,
+                    locale: Annotated[str | None, _d("Optional grocery locale id (for example en_GB or nl_NL) that drives the categories; omit to keep the current one.")] = None,
+                ) -> dict[str, Any]:
+                    """Turn one Reminders list into a Groceries list (or back), on the owner's Mac; a Groceries list files new items under category sections like Produce and Dairy by itself, and syncs to their devices.
+
+                    Use when: the owner wants the shopping list to sort itself, or wants it plain again. Not for creating the list (use reminders_create_list first) or for moving one item (use reminders_move_reminder_to_section).
+                    Parameters: list_id wins over list_name; omit both for the default list. groceries is the state to set, so repeating is safe. locale only takes effect with groceries=true in the same call or an already-groceries list.
+                    Behavior: idempotent. Reminders stores a Groceries list as an ordinary list with grocery metadata, set here through the private ReminderKit bridge; needs Mac helper 0.9.8 or newer. reminders_list_lists shows the state as groceries.
+                    Returns: {list: {id, name, account, groceries, grocery_locale when set}}. Errors: unknown or ambiguous list, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"list": bridge.call("reminder_list_set_groceries", _given(list=list_name, list_id=list_id, groceries=groceries, locale=locale))}
+
+                @tool(annotations=_READ)
+                @_guard(lane="mac")
+                def reminders_list_smart_lists() -> dict[str, Any]:
+                    """List the owner's custom smart lists (saved filters over their reminders), live on the Mac.
+
+                    Use when: the owner asks what smart lists they have, or you need a smart list's id for reminders_delete_smart_list. Not for ordinary lists (use reminders_list_lists) or for the reminders a smart list matches (there is no tool that evaluates a smart list's filter; list the reminders with reminders_list_reminders instead).
+                    Parameters: none.
+                    Behavior: read-only; the smart lists live in Reminders' private store, which the helper reads directly (EventKit does not know smart lists exist); needs Mac helper 0.9.8 or newer. Each entry carries the filter document exactly as Reminders stores it.
+                    Returns: {notice, smart_lists: [{id, ck_id, name, smart_list_type, filter, pinned}]}. Errors: the Mac's Reminders store unreadable, or the Mac helper being offline: tell the user instead of retrying."""
+                    data = bridge.call("reminder_smart_lists", {})
+                    return {"notice": _MAC_NOTICE, **data}
+
+                @tool(annotations=_WRITE)
+                @_guard(lane="mac")
+                def reminders_create_smart_list(
+                    name: Annotated[str, _d("Name of the new smart list.")],
+                    tags: Annotated[str | None, _d("Comma-separated tags (without #) the reminders must carry.")] = None,
+                    priorities: Annotated[str | None, _d("Comma-separated priorities to include: high, medium, low, none.")] = None,
+                    flagged: Annotated[bool, _d("true = only flagged reminders.")] = False,
+                    match: Annotated[str, _d("'all' = every filter must match, 'any' = at least one. Also decides whether several tags must all be present.")] = "all",
+                ) -> dict[str, Any]:
+                    """Create a custom smart list: a saved filter (tags, priorities, flagged) that collects matching reminders from every list, on the owner's Mac; it syncs to their devices and shows in the Reminders sidebar.
+
+                    Use when: the owner wants a standing view like "everything tagged #bills" or "high priority, flagged". Not for an ordinary list (use reminders_create_list) or for a one-off look (use reminders_list_reminders with a query).
+                    Parameters: at least one of tags, priorities or flagged=true is required. match is 'all' or 'any'. Tag and priority filters are the ones this tool can express; date and list filters exist in the app but are not offered here.
+                    Behavior: not idempotent in effect but safe to retry after checking reminders_list_smart_lists: every call creates another smart list with that name. Goes through the private ReminderKit bridge; needs Mac helper 0.9.8 or newer and an iCloud Reminders account that supports custom smart lists.
+                    Returns: {created: {id, name, filter}}; the id is what reminders_delete_smart_list accepts. Errors: no filter given, a bad priority or match value, the account not supporting smart lists, or the Mac helper being offline: tell the user instead of retrying."""
+                    if match not in ("all", "any"):
+                        raise ToolError("match must be 'all' or 'any'.")
+                    if not (tags or priorities or flagged):
+                        raise ToolError("Pass at least one filter: tags, priorities, or flagged=true.")
+                    if priorities:
+                        bad = [p.strip() for p in priorities.split(",") if p.strip() and p.strip().lower() not in ("high", "medium", "low", "none")]
+                        if bad:
+                            raise ToolError("priorities must be a comma-separated list of high, medium, low, none; got: " + ", ".join(bad))
+                    return {"created": bridge.call("reminder_smart_list_create", _given(name=name, match=match, tags=tags, priorities=priorities, flagged=flagged or None))}
+
+                @tool(annotations=_DESTRUCTIVE)
+                @_guard(lane="mac")
+                def reminders_delete_smart_list(
+                    id: Annotated[str, _d("Smart list id from reminders_list_smart_lists or reminders_create_smart_list.")],
+                ) -> dict[str, Any]:
+                    """Delete one custom smart list, on the owner's Mac. Only the filter goes: every reminder it collected stays in its own list.
+
+                    Use when: the owner asks to remove that smart list. Not for an ordinary list (use reminders_delete_list) or for the reminders in it (they are not touched).
+                    Parameters: id from reminders_list_smart_lists.
+                    Behavior: destructive and immediate; the deletion syncs to the owner's devices. Goes through the private ReminderKit bridge; needs Mac helper 0.9.8 or newer.
+                    Returns: {deleted: {deleted, id}}. Errors: smart list not found, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"deleted": bridge.call("reminder_smart_list_delete", {"id": id})}
+
+                @tool(annotations=_READ)
+                @_guard(lane="mac")
+                def reminders_list_templates() -> dict[str, Any]:
+                    """List the owner's Reminders list templates, live on the Mac.
+
+                    Use when: the owner asks what templates they have, or you need a template's id for reminders_create_list_from_template or reminders_delete_template.
+                    Parameters: none.
+                    Behavior: read-only; templates live in Reminders' private store, which the helper reads directly; needs Mac helper 0.9.8 or newer.
+                    Returns: {notice, templates: [{id, ck_id, name, reminder_count}]}. Errors: the Mac's Reminders store unreadable, or the Mac helper being offline: tell the user instead of retrying."""
+                    data = bridge.call("reminder_templates", {})
+                    return {"notice": _MAC_NOTICE, **data}
+
+                @tool(annotations=_WRITE)
+                @_guard(lane="mac")
+                def reminders_create_template(
+                    name: Annotated[str, _d("Name of the new template.")],
+                    list_name: Annotated[str | None, _d("Source list (name from reminders_list_lists). Omit for the default list.")] = None,
+                    list_id: Annotated[str | None, _d("Source list, by id from reminders_list_lists (use it when a name is not unique).")] = None,
+                    include_completed: Annotated[bool, _d("true = completed reminders are saved in the template too.")] = False,
+                ) -> dict[str, Any]:
+                    """Save one Reminders list as a template (its reminders and sections, as a reusable starting point), on the owner's Mac; it syncs to their devices.
+
+                    Use when: the owner repeats the same list (a packing list, a weekly shop) and wants to start from a copy each time. Not for copying a list once (create the list and reminders directly) or for applying a template (use reminders_create_list_from_template).
+                    Parameters: list_id wins over list_name; omit both for the default list. include_completed defaults to false, like the app.
+                    Behavior: the source list is not changed. Every call creates another template with that name, so check reminders_list_templates before retrying after a timeout. Goes through the private ReminderKit bridge; needs Mac helper 0.9.8 or newer.
+                    Returns: {created: {id, name, source_list, source_list_id, include_completed}}; the id is what reminders_create_list_from_template and reminders_delete_template accept. Errors: unknown or ambiguous list, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"created": bridge.call("reminder_template_create", _given(name=name, list=list_name, list_id=list_id, include_completed=include_completed or None))}
+
+                @tool(annotations=_WRITE)
+                @_guard(lane="mac")
+                def reminders_create_list_from_template(
+                    id: Annotated[str, _d("Template id from reminders_list_templates or reminders_create_template.")],
+                    name: Annotated[str | None, _d("Name for the new list; omit to use the template's own list name.")] = None,
+                ) -> dict[str, Any]:
+                    """Create a new Reminders list from a template, on the owner's Mac; the new list is an independent copy.
+
+                    Use when: the owner wants to start a fresh copy of a templated list. Not for editing the template (there is no such tool; delete and recreate it) or for an empty new list (use reminders_create_list).
+                    Parameters: id from reminders_list_templates. name overrides the list name the template carries.
+                    Behavior: every call creates another list, so check reminders_list_lists before retrying after a timeout. Goes through the private ReminderKit bridge; needs Mac helper 0.9.8 or newer.
+                    Returns: {created: {id (the new list's id), template_id}}; the new list then works with every other reminders tool. Errors: template not found, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"created": bridge.call("reminder_template_apply", _given(id=id, name=name))}
+
+                @tool(annotations=_DESTRUCTIVE)
+                @_guard(lane="mac")
+                def reminders_delete_template(
+                    id: Annotated[str, _d("Template id from reminders_list_templates or reminders_create_template.")],
+                ) -> dict[str, Any]:
+                    """Delete one Reminders template, on the owner's Mac. Lists already created from it are not touched.
+
+                    Use when: the owner asks to remove that template. Not for a list made from it (use reminders_delete_list).
+                    Parameters: id from reminders_list_templates.
+                    Behavior: destructive and immediate; the deletion syncs to the owner's devices. Goes through the private ReminderKit bridge; needs Mac helper 0.9.8 or newer.
+                    Returns: {deleted: {deleted, id}}. Errors: template not found, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"deleted": bridge.call("reminder_template_delete", {"id": id})}
+
+                @tool(annotations=_READ)
+                @_guard(lane="mac")
+                def reminders_list_attachments(
+                    id: Annotated[str, _d("Reminder id from reminders_list_reminders.")],
+                ) -> dict[str, Any]:
+                    """List the attachments saved on one reminder (images and files the owner added in the app), live on the Mac.
+
+                    Use when: the owner asks what is attached to a reminder, or before reporting that a reminder carries a photo or a document. Not for adding one (use reminders_create_image_attachment for an image, reminders_create_file_attachment for any other file) or for a note's attachments (use notes_list_attachments).
+                    Parameters: id from reminders_list_reminders.
+                    Behavior: read-only; attachment records live in Reminders' private store, which the helper reads directly; needs Mac helper 0.9.8 or newer. Attachment bytes are not returned, only name, type and kind.
+                    Returns: {notice, id, attachments: [{filename, type, kind}]}. Errors: reminder not found, the store unreadable, or the Mac helper being offline: tell the user instead of retrying."""
+                    data = bridge.call("reminder_attachments", {"id": id})
+                    return {"notice": _MAC_NOTICE, **data}
+
+                @tool(annotations=_WRITE)
+                @_guard(lane="mac")
+                def reminders_create_image_attachment(
+                    id: Annotated[str, _d("Reminder id from reminders_list_reminders.")],
+                    image_base64: Annotated[str, _d("The image file's bytes, base64-encoded; at most 5 MB before encoding.")],
+                    filename: Annotated[str | None, _d("File name to store it under, with its image extension (for example receipt.png).")] = None,
+                ) -> dict[str, Any]:
+                    """Attach one image to a reminder, on the owner's Mac; it syncs to their devices and shows on the reminder in the app.
+
+                    Use when: the owner wants a photo or scan kept with a reminder. Not for other file types: use reminders_create_file_attachment for a PDF or any other file; this tool is for images, whose dimensions it reads and stores. Not for a note (use the note tools).
+                    Parameters: id from reminders_list_reminders. image_base64 is validated on the Mac: it must decode to a real image (its dimensions are read from the image itself and stored with it).
+                    Behavior: not idempotent: every call adds another copy of the image. Goes through the private ReminderKit bridge; needs Mac helper 0.9.8 or newer.
+                    Returns: {attached: {id, filename, width, height, bytes}}. Errors: reminder not found, the data not an image or over 5 MB, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"attached": bridge.call("reminder_attachment_add_image", _given(id=id, filename=filename, image_base64=image_base64))}
+
+                @tool(annotations=_WRITE)
+                @_guard(lane="mac")
+                def reminders_create_file_attachment(
+                    id: Annotated[str, _d("Reminder id from reminders_list_reminders.")],
+                    file_base64: Annotated[str, _d("The file's bytes, base64-encoded; at most 5 MB before encoding.")],
+                    filename: Annotated[str, _d("File name to store it under, with its extension (for example report.pdf); Reminders types the file from the extension.")],
+                ) -> dict[str, Any]:
+                    """Attach one file (a PDF, a text file, an archive, any non-image file) to a reminder, on the owner's Mac; it syncs to their devices and shows on the reminder in the app.
+
+                    Use when: the owner wants a document or other file kept with a reminder. Not for images: use reminders_create_image_attachment, which stores the picture's dimensions and shows it as a photo; a picture sent here is stored as a plain file instead. Not for a note (use the note tools).
+                    Parameters: id from reminders_list_reminders. filename must carry the file's extension (report.pdf, notes.txt, backup.zip): the attachment is typed from it, and a name without one is refused.
+                    Behavior: not idempotent: every call adds another copy of the file. Goes through the private ReminderKit bridge; needs Mac helper 0.9.8 or newer.
+                    Returns: {attached: {id, filename, bytes}}. Errors: reminder not found, the file over 5 MB, the name without an extension, or the Mac helper being offline: tell the user instead of retrying."""
+                    return {"attached": bridge.call("reminder_attachment_add_file", _given(id=id, filename=filename, file_base64=file_base64))}
+
                 # On by default, unlike permanent mail deletion: a reminder is a single line that is easily recreated.
                 @tool(annotations=_DESTRUCTIVE)
                 @_guard(lane="mac")

@@ -5,6 +5,25 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Mac helper 0.9.8: the rest of Reminders — flagged and Urgent reminders, pinned and Groceries lists, smart
+  lists, templates and attachments.** New tools `reminders_update_flagged` and `reminders_update_urgent`
+  (the flag and the macOS 26 Urgent state; `reminders_list_reminders` now shows both), `reminders_update_list_pinned`
+  and `reminders_update_list_groceries` (a Groceries list files new items under category sections by itself;
+  `reminders_list_lists` now shows `pinned`, `groceries` and `grocery_locale`), `reminders_list_smart_lists`,
+  `reminders_create_smart_list` (tag, priority and flagged filters, all/any) and `reminders_delete_smart_list`,
+  `reminders_list_templates`, `reminders_create_template`, `reminders_create_list_from_template` and
+  `reminders_delete_template`, and `reminders_list_attachments` plus `reminders_create_image_attachment` and
+  `reminders_create_file_attachment` (an image is stored with its dimensions and shows as a photo; any other
+  file — a PDF, a text file, an archive — is stored as a file attachment, typed from its name's extension,
+  and the read side lists image, file and audio attachments alike). None of this exists in EventKit, so the writes
+  go through the same private ReminderKit bridge as sections (the flagged, urgent-alarm, grocery and attachment
+  change-item contexts of a save request; account-level change items for smart lists and templates), guarded so
+  an unavailable private API fails the call instead of half-applying it. The state ReminderKit has no fetch for
+  (flagged/urgent, pinned/groceries, the smart lists and templates themselves, saved attachments) is read,
+  read-only, from Reminders' own store database, the way section memberships already were; a store that cannot
+  be opened makes those reads report themselves unavailable, never invented. The routes were cross-checked
+  against RemCTL (viticci, MIT), which reaches the same contexts and store columns.
+
 - **Mac helper 0.9.7: reminders lists have sections, and reminders have subtasks.** New tools
   `reminders_list_sections` (each section with the ids of its reminders), `reminders_create_section`,
   `reminders_move_reminder_to_section` (or `section_id`/`section_name` on `reminders_create_reminder`),

@@ -410,12 +410,18 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 </details>
 
 <details>
-<summary><b>Reminders</b> &nbsp;·&nbsp; 15 tools, with the Mac helper</summary>
+<summary><b>Reminders</b> &nbsp;·&nbsp; 28 tools, with the Mac helper</summary>
 
-`reminders_list_lists`, `reminders_list_reminders`, `reminders_create_reminder`, `reminders_update_reminder`, `reminders_complete_reminder`, `reminders_move_reminder` (the same reminder to another list, nothing deleted), `reminders_delete_reminder` (Reminders has no Recently Deleted, so this is final), `reminders_create_list`, `reminders_update_list` (rename), `reminders_delete_list` (with everything in it, only after a preview and its token), `reminders_list_sections`, `reminders_create_section`, `reminders_move_reminder_to_section`, `reminders_list_subtasks`, `reminders_create_subtask`
+`reminders_list_lists`, `reminders_list_reminders`, `reminders_create_reminder`, `reminders_update_reminder`, `reminders_complete_reminder`, `reminders_move_reminder` (the same reminder to another list, nothing deleted), `reminders_delete_reminder` (Reminders has no Recently Deleted, so this is final), `reminders_create_list`, `reminders_update_list` (rename), `reminders_delete_list` (with everything in it, only after a preview and its token), `reminders_list_sections`, `reminders_create_section`, `reminders_move_reminder_to_section`, `reminders_list_subtasks`, `reminders_create_subtask`, `reminders_update_flagged`, `reminders_update_urgent`, `reminders_update_list_pinned`, `reminders_update_list_groceries`, `reminders_list_smart_lists`, `reminders_create_smart_list`, `reminders_delete_smart_list`, `reminders_list_templates`, `reminders_create_template`, `reminders_create_list_from_template`, `reminders_delete_template`, `reminders_list_attachments`, `reminders_create_image_attachment`, `reminders_create_file_attachment`
 
 - Runs through Apple's EventKit: every read is live and takes about 20 to 40 ms, however long your lists are. Active reminders by default; `completed="only"` lists what was done in a window, with when.
 - Sections inside a list and subtasks under a reminder have no EventKit API, so they go through the same private ReminderKit bridge as the URL field (helper 0.9.7): sections can be listed and created, a reminder can be created in or moved into a section, and subtasks can be listed and created (a subtask is an ordinary reminder after that, so completing or editing it uses the usual tools). Saved section memberships have no ReminderKit read, so they are read from the membership record ReminderKit itself stores on the list; if that store cannot be opened, sections still list and reminders simply show no section.
+- Flagged and Urgent reminders, pinned lists and Groceries lists, custom smart lists, list templates and image
+  attachments have no EventKit API either, so they use the same bridge (helper 0.9.8): a reminder can be flagged or
+  marked Urgent, a list can be pinned or made a Groceries list (which files new items under category sections by
+  itself), a smart list is a saved filter over tags, priorities and the flag, a list can be saved as a template and
+  new lists created from it, and an image or a file (a PDF, a text file, an archive) can be attached to a
+  reminder. The state those features keep outside EventKit is read from Reminders' own store, read-only.
 - Repeating reminders (`repeat`, daily or coarser: `FREQ=WEEKLY;BYDAY=MO`, `FREQ=MONTHLY;BYMONTHDAY=1;COUNT=12`) and extra alerts (`alerts_minutes_before`, `alerts_at`). Changing alerts keeps the alert at the due time itself.
 - List names can repeat across accounts, so tools accept a `list_id` and refuse an ambiguous name. Due dates are validated as real dates (a bare date means 09:00 local time).
 

@@ -17,6 +17,7 @@ import CoreLocation
 import ObjectiveC
 import Darwin
 import SQLite3
+import ImageIO
 
 // MARK: - Output helpers
 
@@ -594,6 +595,304 @@ func writeSectionMembership(remStoreObj: NSObject, remList: NSObject, reminderUU
     return remSave(saveReq, &err)
 }
 
+// MARK: - Extras: flagged, urgent, pinned and groceries lists, smart lists, templates, image and file attachments
+//
+// Everything in this section is a Reminders.app feature EventKit does not expose (the same negative control as
+// sections: steipete's remindctl documents that public EventKit cannot do any of it). Writes go through the
+// private ReminderKit bridge above, in the guarded style of the URL and section code: every private selector is
+// checked with responds(to:) / a null class check first, and an unavailable bridge fails the call with a clear
+// message instead of half-applying it. Reads of state ReminderKit has no fetch for (a reminder's flagged and
+// urgent state, a list's pinned/groceries state, the smart lists and templates themselves, a reminder's saved
+// attachments) come from Reminders' own store database, opened read-only exactly like the section memberships
+// above; a store that cannot be opened degrades those reads to "not available", never to invented values.
+// The routes were cross-checked against RemCTL (viticci, MIT), which reaches the same ReminderKit change-item
+// contexts (flaggedContext, urgentAlarmContext, groceryContextChangeItem, attachmentContext) and reads the same
+// store columns (ZFLAGGED, ZISURGENTSTATEENABLEDFORCURRENTUSER, ZISPINNEDBYCURRENTUSER,
+// ZSHOULDCATEGORIZEGROCERYITEMS, ZSMARTLISTTYPE, ZREMCDTEMPLATE, and for a reminder's attachments
+// ZREMCDOBJECT — the root table of every ReminderKit object, where the live attachment rows sit.
+// ZREMCDSAVEDATTACHMENT is a different table: the copies templates hold. A read pointed there can
+// never see a live attachment, which is exactly what the first version of the attachment read did).
+
+/// Call a private void method of the form (BOOL) -> Void.
+func remSetBool(_ obj: NSObject, _ selectorName: String, _ value: Bool) -> Bool {
+    let sel = NSSelectorFromString(selectorName)
+    guard obj.responds(to: sel), let method = class_getInstanceMethod(type(of: obj), sel) else { return false }
+    typealias Fn = @convention(c) (AnyObject, Selector, Bool) -> Void
+    unsafeBitCast(method_getImplementation(method), to: Fn.self)(obj, sel, value)
+    return true
+}
+
+/// Call a private void method of the form (NSInteger) -> Void.
+func remSetInt(_ obj: NSObject, _ selectorName: String, _ value: Int) -> Bool {
+    let sel = NSSelectorFromString(selectorName)
+    guard obj.responds(to: sel), let method = class_getInstanceMethod(type(of: obj), sel) else { return false }
+    typealias Fn = @convention(c) (AnyObject, Selector, Int) -> Void
+    unsafeBitCast(method_getImplementation(method), to: Fn.self)(obj, sel, value)
+    return true
+}
+
+/// Call a private method of the form () -> BOOL. nil when the method is unavailable.
+func remGetBool(_ obj: NSObject, _ selectorName: String) -> Bool? {
+    let sel = NSSelectorFromString(selectorName)
+    guard obj.responds(to: sel), let method = class_getInstanceMethod(type(of: obj), sel) else { return nil }
+    typealias Fn = @convention(c) (AnyObject, Selector) -> Bool
+    return unsafeBitCast(method_getImplementation(method), to: Fn.self)(obj, sel)
+}
+
+/// Call a private method of the form (id, id) -> id.
+func remCall2(_ obj: NSObject, _ selectorName: String, _ a: AnyObject?, _ b: AnyObject?) -> AnyObject? {
+    let sel = NSSelectorFromString(selectorName)
+    guard obj.responds(to: sel), let method = class_getInstanceMethod(type(of: obj), sel) else { return nil }
+    typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?, AnyObject?) -> AnyObject?
+    return unsafeBitCast(method_getImplementation(method), to: Fn.self)(obj, sel, a, b)
+}
+
+/// Call a private method of the form (id, id, id) -> id.
+func remCall3(_ obj: NSObject, _ selectorName: String, _ a: AnyObject?, _ b: AnyObject?, _ c: AnyObject?) -> AnyObject? {
+    let sel = NSSelectorFromString(selectorName)
+    guard obj.responds(to: sel), let method = class_getInstanceMethod(type(of: obj), sel) else { return nil }
+    typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?, AnyObject?, AnyObject?) -> AnyObject?
+    return unsafeBitCast(method_getImplementation(method), to: Fn.self)(obj, sel, a, b, c)
+}
+
+// MARK: Store reads
+
+func storeDBURLs() -> [URL] {
+    let dir = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Group Containers/group.com.apple.reminders/Container_v1/Stores")
+    guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [] }
+    return files.filter { $0.hasPrefix("Data-") && $0.hasSuffix(".sqlite") }.sorted().map { dir.appendingPathComponent($0) }
+}
+
+/// Run a query against each Reminders store in turn, merging the rows of every store that can run it
+/// (reminders live in one store per account, and a state map built from only the first store would miss
+/// most of them). nil when no store could run the query at all (an older or moved store), never a guess.
+func storeQueryAll(_ sqlFor: (OpaquePointer) -> String?, _ bind: (OpaquePointer) -> Void, _ row: (OpaquePointer) -> [String: Any]?) -> [[String: Any]]? {
+    var all: [[String: Any]]? = nil
+    for url in storeDBURLs() {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = db else { continue }
+        guard let sql = sqlFor(db) else { sqlite3_close(db); continue }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt = stmt else { sqlite3_close(db); continue }
+        bind(stmt)
+        if all == nil { all = [] }
+        while sqlite3_step(stmt) == SQLITE_ROW { if let r = row(stmt) { all?.append(r) } }
+        sqlite3_finalize(stmt)
+        sqlite3_close(db)
+    }
+    return all
+}
+
+/// Run a query against each Reminders store in turn and return the first store's NON-EMPTY result (a
+/// per-id lookup: the row lives in exactly one store). An empty array when every store ran the query and
+/// none held the row; nil when no store could run it at all.
+func storeQuery(_ sqlFor: (OpaquePointer) -> String?, _ bind: (OpaquePointer) -> Void, _ row: (OpaquePointer) -> [String: Any]?) -> [[String: Any]]? {
+    var ran = false
+    for url in storeDBURLs() {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = db else { continue }
+        guard let sql = sqlFor(db) else { sqlite3_close(db); continue }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt = stmt else { sqlite3_close(db); continue }
+        ran = true
+        bind(stmt)
+        var rows: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW { if let r = row(stmt) { rows.append(r) } }
+        sqlite3_finalize(stmt)
+        sqlite3_close(db)
+        if !rows.isEmpty { return rows }
+    }
+    return ran ? [] : nil
+}
+
+func tableColumns(_ db: OpaquePointer, _ table: String) -> Set<String> {
+    var stmt: OpaquePointer?
+    guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &stmt, nil) == SQLITE_OK, let stmt = stmt else { return [] }
+    var out = Set<String>()
+    while sqlite3_step(stmt) == SQLITE_ROW { if let c = sqlite3_column_text(stmt, 1) { out.insert(String(cString: c)) } }
+    sqlite3_finalize(stmt)
+    return out
+}
+
+func bindHexID(_ stmt: OpaquePointer, _ uuid: String) {
+    let hexID = uuid.replacingOccurrences(of: "-", with: "").uppercased()
+    sqlite3_bind_text(stmt, 1, hexID, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+}
+
+func uuidStringFromHex(_ hex: String) -> String {
+    let h = hex.uppercased()
+    guard h.count == 32 else { return h }
+    let i = { (n: Int) in h.index(h.startIndex, offsetBy: n) }
+    return "\(h[..<i(8)])-\(h[i(8)..<i(12)])-\(h[i(12)..<i(16)])-\(h[i(16)..<i(20)])-\(h[i(20)..<i(32)])"
+}
+
+/// Every reminder's flagged / urgent state, read once per process from the store: reminder id -> (flagged, urgent).
+/// nil when the store cannot be read at all; a reminder missing from the map simply has neither state known.
+var _reminderStatesCache: [String: (flagged: Bool, urgent: Bool)]? = nil
+func reminderStates() -> [String: (flagged: Bool, urgent: Bool)]? {
+    if let c = _reminderStatesCache { return c }
+    let rows = storeQueryAll({ db in
+        let cols = tableColumns(db, "ZREMCDREMINDER")
+        guard cols.contains("ZFLAGGED") else { return nil }
+        let urgent = cols.contains("ZISURGENTSTATEENABLEDFORCURRENTUSER") ? "ZISURGENTSTATEENABLEDFORCURRENTUSER" : "NULL"
+        return "SELECT hex(ZIDENTIFIER), ZFLAGGED, \(urgent) FROM ZREMCDREMINDER WHERE ZMARKEDFORDELETION = 0"
+    }, { _ in }, { stmt in
+        guard let hex = sqlite3_column_text(stmt, 0) else { return nil }
+        return ["id": uuidStringFromHex(String(cString: hex)), "flagged": sqlite3_column_int(stmt, 1) != 0,
+                "urgent": sqlite3_column_type(stmt, 2) != SQLITE_NULL && sqlite3_column_int(stmt, 2) != 0]
+    })
+    guard let rows = rows else { return nil }
+    var map: [String: (flagged: Bool, urgent: Bool)] = [:]
+    for r in rows { if let id = r["id"] as? String { map[id.uppercased()] = (r["flagged"] as? Bool ?? false, r["urgent"] as? Bool ?? false) } }
+    _reminderStatesCache = map
+    return map
+}
+
+/// One list's store state: pinned, groceries (+ locale) and smart-list type, from its ZREMCDBASELIST row.
+func listStoreState(listUUID: String) -> (pinned: Bool, groceries: Bool, groceryLocale: String?, smartListType: String?)? {
+    let rows = storeQuery({ db in
+        let cols = tableColumns(db, "ZREMCDBASELIST")
+        guard cols.contains("ZISPINNEDBYCURRENTUSER") else { return nil }
+        let grocery = cols.contains("ZSHOULDCATEGORIZEGROCERYITEMS") ? "ZSHOULDCATEGORIZEGROCERYITEMS" : "NULL"
+        let locale = cols.contains("ZGROCERYLOCALEID") ? "ZGROCERYLOCALEID" : "NULL"
+        let smart = cols.contains("ZSMARTLISTTYPE") ? "ZSMARTLISTTYPE" : "NULL"
+        return "SELECT ZISPINNEDBYCURRENTUSER, \(grocery), \(locale), \(smart) FROM ZREMCDBASELIST WHERE hex(ZIDENTIFIER) = ?"
+    }, { bindHexID($0, listUUID) }, { stmt in
+        ["pinned": sqlite3_column_int(stmt, 0) != 0,
+         "groceries": sqlite3_column_type(stmt, 1) != SQLITE_NULL && sqlite3_column_int(stmt, 1) != 0,
+         "grocery_locale": sqlite3_column_text(stmt, 2).map { String(cString: $0) } as Any,
+         "smart_list_type": sqlite3_column_text(stmt, 3).map { String(cString: $0) } as Any]
+    })
+    guard let r = rows?.first else { return nil }
+    return (r["pinned"] as? Bool ?? false, r["groceries"] as? Bool ?? false,
+            r["grocery_locale"] as? String, r["smart_list_type"] as? String)
+}
+
+/// The custom smart lists in the store: rows of ZREMCDBASELIST whose smart-list type is the custom one.
+/// The filter column is the app's own JSON filter document; it is passed through verbatim, never reinterpreted.
+func storeSmartLists() -> [[String: Any]]? {
+    let rows = storeQueryAll({ db in
+        let cols = tableColumns(db, "ZREMCDBASELIST")
+        guard cols.contains("ZSMARTLISTTYPE") else { return nil }
+        return "SELECT hex(ZIDENTIFIER), ZCKIDENTIFIER, ZNAME, ZSMARTLISTTYPE, ZFILTERDATA, ZISPINNEDBYCURRENTUSER FROM ZREMCDBASELIST WHERE ZMARKEDFORDELETION = 0 AND ZSMARTLISTTYPE IS NOT NULL"
+    }, { _ in }, { stmt in
+        var out: [String: Any] = ["name": sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? "",
+                                  "smart_list_type": sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""]
+        if let hex = sqlite3_column_text(stmt, 0) { out["id"] = uuidStringFromHex(String(cString: hex)) }
+        if let ck = sqlite3_column_text(stmt, 1) { out["ck_id"] = String(cString: ck) }
+        if let blob = sqlite3_column_blob(stmt, 4) {
+            let data = Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 4)))
+            if let text = String(data: data, encoding: .utf8) { out["filter"] = text }
+        }
+        if sqlite3_column_type(stmt, 5) != SQLITE_NULL { out["pinned"] = sqlite3_column_int(stmt, 5) != 0 }
+        return out
+    })
+    return rows
+}
+
+/// The templates in the store (ZREMCDTEMPLATE), with the number of saved reminders each one holds.
+func storeTemplates() -> [[String: Any]]? {
+    let rows = storeQueryAll({ db in
+        let cols = tableColumns(db, "ZREMCDTEMPLATE")
+        guard cols.contains("ZNAME") else { return nil }
+        let savedAlive = tableColumns(db, "ZREMCDSAVEDREMINDER").contains("ZMARKEDFORDELETION") ? " AND S.ZMARKEDFORDELETION = 0" : ""
+        let alive = cols.contains("ZMARKEDFORDELETION") ? " WHERE T.ZMARKEDFORDELETION = 0" : ""
+        return """
+            SELECT hex(T.ZIDENTIFIER), T.ZCKIDENTIFIER, T.ZNAME,
+                   (SELECT COUNT(*) FROM ZREMCDSAVEDREMINDER S WHERE S.ZTEMPLATE = T.Z_PK\(savedAlive))
+            FROM ZREMCDTEMPLATE T\(alive)
+            """
+    }, { _ in }, { stmt in
+        var out: [String: Any] = ["name": sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? "",
+                                  "reminder_count": Int(sqlite3_column_int64(stmt, 3))]
+        if let hex = sqlite3_column_text(stmt, 0) { out["id"] = uuidStringFromHex(String(cString: hex)) }
+        if let ck = sqlite3_column_text(stmt, 1) { out["ck_id"] = String(cString: ck) }
+        return out
+    })
+    return rows
+}
+
+/// A reminder's attachments (the images and files the app shows on it), from the store.
+/// Live attachments are REMCDAttachment objects, and Core Data keeps that whole hierarchy in the root
+/// table ZREMCDOBJECT: a row's kind is its Z_ENT, whose numbers are store-local and must be looked up
+/// in the store's own Z_PRIMARYKEY, and the row links to its reminder through ZREMINDER2 — the one ZREMINDERn column every attachment row in the store actually fills. Verified
+/// against the real store on 2026-12-09: the owner's own attachments and every test add are rows of
+/// ZREMCDOBJECT, while ZREMCDSAVEDATTACHMENT holds only the single copy a template made — the first
+/// version of this read queried that table (joined to ZREMCDREMINDER, which its ZREMINDER does not
+/// reference either), so it could never return a live attachment. The filename reported is the store's:
+/// the name the attachment was added under, which for this helper is the name the caller asked for
+/// (the add stages its file under exactly that name). The file itself is kept in the account's Files
+/// folder under its SHA-512 name; that storage name is not the attachment's name and is not reported.
+func storeAttachments(reminderUUID: String) -> [[String: Any]]? {
+    let rows = storeQuery({ db in
+        let cols = tableColumns(db, "ZREMCDOBJECT")
+        guard cols.contains("ZFILENAME"), cols.contains("ZREMINDER2") else { return nil }
+        // This store's entity numbers for the attachment kinds, and the CASE naming them in the result.
+        var ents: [String] = []
+        var cases: [String] = []
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT Z_ENT, Z_NAME FROM Z_PRIMARYKEY WHERE Z_NAME IN ('REMCDImageAttachment', 'REMCDFileAttachment', 'REMCDAudioAttachment')", -1, &stmt, nil) == SQLITE_OK, let stmt = stmt {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let ent = sqlite3_column_int(stmt, 0)
+                let name = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+                let kind = name == "REMCDImageAttachment" ? "image" : name == "REMCDAudioAttachment" ? "audio" : "file"
+                ents.append(String(ent))
+                cases.append("WHEN \(ent) THEN '\(kind)'")
+            }
+            sqlite3_finalize(stmt)
+        }
+        guard !ents.isEmpty else { return nil }
+        let alive = cols.contains("ZMARKEDFORDELETION") ? " AND O.ZMARKEDFORDELETION = 0" : ""
+        return """
+            SELECT O.ZFILENAME, O.ZUTI, CASE O.Z_ENT \(cases.joined(separator: " ")) ELSE 'file' END FROM ZREMCDOBJECT O
+            JOIN ZREMCDREMINDER R ON O.ZREMINDER2 = R.Z_PK
+            WHERE hex(R.ZIDENTIFIER) = ? AND O.Z_ENT IN (\(ents.joined(separator: ",")))\(alive)
+            """
+    }, { bindHexID($0, reminderUUID) }, { stmt in
+        ["filename": sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? "",
+         "type": sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? "",
+         "kind": sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""]
+    })
+    return rows
+}
+
+/// The writable iCloud account of a REMStore, the way RemCTL finds it: the primary active CloudKit account,
+/// else the default account when it is a CloudKit one. nil when neither is available.
+func fetchWritableAccount(_ remStoreObj: NSObject) -> NSObject? {
+    var err: NSError?
+    if let a = remCallWithError0(remStoreObj, "fetchPrimaryActiveCloudKitAccountWithError:", &err) as? NSObject { return a }
+    if let a = remCallWithError0(remStoreObj, "fetchDefaultAccountWithError:", &err) as? NSObject,
+       NSStringFromClass(type(of: a)).range(of: "CloudKit", options: .caseInsensitive) != nil { return a }
+    return nil
+}
+
+/// A REMSaveRequest plus its account change item, for the account-level writes (smart lists, templates).
+func makeAccountSave(_ remStoreObj: NSObject) -> (save: NSObject, accountChange: NSObject, account: NSObject)? {
+    guard let account = fetchWritableAccount(remStoreObj), let saveReq = makeREMSaveRequest(remStoreObj),
+          let accountChange = saveReq.perform(NSSelectorFromString("updateAccount:"), with: account)?.takeUnretainedValue() as? NSObject
+    else { return nil }
+    return (saveReq, accountChange, account)
+}
+
+/// The change item for one reminder inside a fresh save request on its own store.
+func reminderChange(_ r: EKReminder) -> (save: NSObject, change: NSObject, rem: NSObject)? {
+    guard let rem = remReminder(from: r), let remStoreObj = remStore(from: rem), let saveReq = makeREMSaveRequest(remStoreObj),
+          let change = saveReq.perform(NSSelectorFromString("updateReminder:"), with: rem)?.takeUnretainedValue() as? NSObject
+    else { return nil }
+    return (saveReq, change, rem)
+}
+
+/// The change item for one list inside a fresh save request.
+func listChange(_ list: EKCalendar) -> (save: NSObject, change: NSObject)? {
+    guard let remStoreObj = makeREMStore(), let remList = fetchREMList(remStoreObj, listUUID: list.calendarIdentifier),
+          let saveReq = makeREMSaveRequest(remStoreObj),
+          let change = saveReq.perform(NSSelectorFromString("updateList:"), with: remList)?.takeUnretainedValue() as? NSObject
+    else { return nil }
+    return (saveReq, change)
+}
+
+
 // MARK: - Lists and reminders
 
 func allLists() -> [EKCalendar] { store.calendars(for: .reminder) }
@@ -626,6 +925,10 @@ func reminderJSON(_ r: EKReminder) -> [String: Any] {
     if let rem = remReminder(from: r),
        let parent = rem.perform(NSSelectorFromString("parentReminder"))?.takeUnretainedValue() as? NSObject,
        let pid = remUUIDString(parent) { out["parent_id"] = pid }
+    if let states = reminderStates(), let st = states[bareId(r.calendarItemIdentifier).uppercased()] {
+        out["flagged"] = st.flagged
+        out["urgent"] = st.urgent
+    }
     if let rule = r.recurrenceRules?.first { out["repeat"] = ruleText(rule) }
     let alerts: [[String: Any]] = (r.alarms ?? []).compactMap { a in
         if let loc = locationJSON(a) { return ["location": loc] }
@@ -800,7 +1103,15 @@ case "reminder_lists":
     ensureAccess()                                           // v1 omitted this, so a denied helper returned [] and looked like an empty Reminders
     let lists = allLists()
     if lists.isEmpty { fail("Reminders reported no lists at all, which usually means the account has not finished loading; try again shortly") }
-    printJSON(lists.map { ["id": $0.calendarIdentifier, "name": $0.title, "account": $0.source.title] })
+    printJSON(lists.map { list -> [String: Any] in
+        var row: [String: Any] = ["id": list.calendarIdentifier, "name": list.title, "account": list.source.title]
+        if let st = listStoreState(listUUID: list.calendarIdentifier) {
+            row["pinned"] = st.pinned
+            row["groceries"] = st.groceries
+            if let locale = st.groceryLocale { row["grocery_locale"] = locale }
+        }
+        return row
+    })
 
 case "reminders_list":
     ensureAccess()
@@ -1158,6 +1469,367 @@ case "reminder_subtask_create":
     if let comps = comps { sub.dueDateComponents = comps }
     if args["notes"] as? String != nil || args["priority"] as? Int != nil || comps != nil { saveOrFail(sub) }
     printJSON(reminderJSON(findReminder(id: newID)))
+
+case "reminder_set_flagged":
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    guard let flagged = args["flagged"] as? Bool else { fail("flagged (true or false) is required") }
+    let r = findReminder(id: id)
+    guard let (saveReq, change, _) = reminderChange(r),
+          let context = change.perform(NSSelectorFromString("flaggedContext"))?.takeUnretainedValue() as? NSObject,
+          remSetInt(context, "setFlagged:", flagged ? 1 : 0) else {
+        fail("flagging is not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not save the flag: \(saveErr?.localizedDescription ?? "the save failed")") }
+    _reminderStatesCache = nil
+    var out = reminderJSON(findReminder(id: id))
+    out["flagged"] = flagged
+    printJSON(out)
+
+case "reminder_set_urgent":
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    guard let urgent = args["urgent"] as? Bool else { fail("urgent (true or false) is required") }
+    let r = findReminder(id: id)
+    guard let (saveReq, change, _) = reminderChange(r),
+          let context = change.perform(NSSelectorFromString("urgentAlarmContext"))?.takeUnretainedValue() as? NSObject,
+          remSetBool(context, "setIsUrgentStateEnabledForCurrentUser:", urgent) else {
+        fail("the Urgent flag is not available: the private ReminderKit bridge could not run on this Mac (Urgent needs macOS 26 or newer)")
+    }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not save the Urgent flag: \(saveErr?.localizedDescription ?? "the save failed")") }
+    _reminderStatesCache = nil
+    var out = reminderJSON(findReminder(id: id))
+    out["urgent"] = urgent
+    printJSON(out)
+
+case "reminder_list_set_pinned":
+    ensureAccess()
+    guard let pinned = args["pinned"] as? Bool else { fail("pinned (true or false) is required") }
+    let list = findList(id: args["list_id"] as? String, name: args["list"] as? String)
+    guard let (saveReq, change) = listChange(list), remSetBool(change, "setIsPinned:", pinned) else {
+        fail("pinning a list is not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not save the pin: \(saveErr?.localizedDescription ?? "the save failed")") }
+    printJSON(["id": list.calendarIdentifier, "name": list.title, "account": list.source.title, "pinned": pinned])
+
+case "reminder_list_set_groceries":
+    ensureAccess()
+    guard let groceries = args["groceries"] as? Bool else { fail("groceries (true or false) is required") }
+    let list = findList(id: args["list_id"] as? String, name: args["list"] as? String)
+    guard let (saveReq, change) = listChange(list),
+          let context = change.perform(NSSelectorFromString("groceryContextChangeItem"))?.takeUnretainedValue() as? NSObject,
+          remSetBool(context, "setShouldCategorizeGroceryItems:", groceries) else {
+        fail("a Groceries list is not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    if let locale = args["locale"] as? String, !locale.isEmpty {
+        let sel = NSSelectorFromString("setGroceryLocaleID:")
+        guard context.responds(to: sel) else { fail("the grocery locale is not available on this Mac") }
+        _ = context.perform(sel, with: locale as NSString)
+    }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not save the Groceries setting: \(saveErr?.localizedDescription ?? "the save failed")") }
+    var out: [String: Any] = ["id": list.calendarIdentifier, "name": list.title, "account": list.source.title, "groceries": groceries]
+    if let locale = args["locale"] as? String, !locale.isEmpty { out["grocery_locale"] = locale }
+    printJSON(out)
+
+case "reminder_smart_lists":
+    ensureAccess()
+    guard let lists = storeSmartLists() else {
+        fail("smart lists are not available: Reminders' store could not be read on this Mac")
+    }
+    printJSON(["smart_lists": lists])
+
+case "reminder_smart_list_create":
+    ensureAccess()
+    guard let name = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { fail("name is required") }
+    // The filter document is the app's own JSON shape (the same bytes Reminders stores in ZFILTERDATA):
+    // {"operation": "and"|"or" (only with several filters), "flagged": true,
+    //  "priorities": ["high"|"medium"|"low"|"none"], "hashtags": {"hashtags": {"operation": ..., "include": [...], "exclude": []}}}
+    var filters: [String: Any] = [:]
+    if (args["flagged"] as? Bool) == true { filters["flagged"] = true }
+    if let priorities = args["priorities"] as? String {
+        let names = priorities.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+        let allowed: Set<String> = ["high", "medium", "low", "none"]
+        guard names.allSatisfy(allowed.contains) else { fail("priorities must be a comma-separated list of high, medium, low, none") }
+        if !names.isEmpty { filters["priorities"] = names }
+    }
+    if let tags = args["tags"] as? String {
+        let names = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "#", with: "") }.filter { !$0.isEmpty }
+        if !names.isEmpty {
+            let tagOp = ((args["match"] as? String) == "any") ? "or" : "and"
+            filters["hashtags"] = ["hashtags": ["operation": tagOp, "include": names, "exclude": [String]()]]
+        }
+    }
+    guard !filters.isEmpty else { fail("a smart list needs at least one filter: flagged, priorities or tags") }
+    if filters.count > 1 { filters["operation"] = ((args["match"] as? String) == "any") ? "or" : "and" }
+    guard let filterData = try? JSONSerialization.data(withJSONObject: filters, options: [.sortedKeys]) else { fail("the filter could not be encoded") }
+    guard let remStoreObj = makeREMStore(), let (saveReq, accountChange, account) = makeAccountSave(remStoreObj) else {
+        fail("smart lists are not available: the private ReminderKit bridge could not find a writable iCloud account on this Mac")
+    }
+    if let caps = account.perform(NSSelectorFromString("capabilities"))?.takeUnretainedValue() as? NSObject,
+       remGetBool(caps, "supportsCustomSmartLists") == false {
+        fail("the iCloud account on this Mac does not support custom smart lists")
+    }
+    guard let change = remCall3(saveReq, "addCustomSmartListWithName:toAccountChangeItem:smartListObjectID:", name as NSString, accountChange, nil) as? NSObject else {
+        fail("smart lists are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    // Reminders only treats the new list as a live custom smart list once account ownership is explicit
+    // (the same steps RemCTL found necessary): parent owner, account membership, name in the custom context,
+    // the custom type, the supported-version floor, then the filter itself.
+    if change.responds(to: NSSelectorFromString("setParentOwnerID:")),
+       let oid = account.perform(NSSelectorFromString("objectID"))?.takeUnretainedValue() as? NSObject {
+        _ = change.perform(NSSelectorFromString("setParentOwnerID:"), with: oid)
+    }
+    if accountChange.responds(to: NSSelectorFromString("addSmartListChangeItem:")) {
+        _ = accountChange.perform(NSSelectorFromString("addSmartListChangeItem:"), with: change)
+    }
+    if let custom = change.perform(NSSelectorFromString("customContext"))?.takeUnretainedValue() as? NSObject,
+       custom.responds(to: NSSelectorFromString("setName:")) {
+        _ = custom.perform(NSSelectorFromString("setName:"), with: name as NSString)
+    }
+    _ = change.perform(NSSelectorFromString("setValue:forKey:"), with: NSNumber(value: 20220430), with: "minimumSupportedVersion")
+    _ = change.perform(NSSelectorFromString("setValue:forKey:"), with: NSNumber(value: 20220430), with: "effectiveMinimumSupportedVersion")
+    guard change.responds(to: NSSelectorFromString("setSmartListType:")) else { fail("smart lists are not available on this Mac") }
+    _ = change.perform(NSSelectorFromString("setSmartListType:"), with: "com.apple.reminders.smartlist.custom" as NSString)
+    guard change.responds(to: NSSelectorFromString("setFilterData:")) else { fail("smart list filters are not available on this Mac") }
+    _ = change.perform(NSSelectorFromString("setFilterData:"), with: filterData as NSData)
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not create the smart list: \(saveErr?.localizedDescription ?? "the save failed")") }
+    guard let newID = remUUIDString(change) else { fail("the smart list was saved but its id could not be read back") }
+    printJSON(["id": newID, "name": name, "filter": String(data: filterData, encoding: .utf8) ?? ""])
+
+case "reminder_smart_list_delete":
+    ensureAccess()
+    guard let id = args["id"] as? String, !id.isEmpty else { fail("id is required") }
+    guard let remStoreObj = makeREMStore(),
+          let oid = remObjectID(entity: "REMCDSmartList", uuid: bareId(id)) else {
+        fail("smart lists are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    var err: NSError?
+    guard let smartList = remCallWithError(remStoreObj, "fetchCustomSmartListWithObjectID:error:", oid as AnyObject, &err) as? NSObject else {
+        fail("smart list not found (-1728): \(err?.localizedDescription ?? "no custom smart list has that id")")
+    }
+    let account = (smartList.perform(NSSelectorFromString("account"))?.takeUnretainedValue() as? NSObject) ?? fetchWritableAccount(remStoreObj)
+    guard let account = account, let saveReq = makeREMSaveRequest(remStoreObj),
+          let accountChange = saveReq.perform(NSSelectorFromString("updateAccount:"), with: account)?.takeUnretainedValue() as? NSObject,
+          let change = saveReq.perform(NSSelectorFromString("updateSmartList:"), with: smartList)?.takeUnretainedValue() as? NSObject,
+          change.responds(to: NSSelectorFromString("removeFromParentWithAccountChangeItem:")) else {
+        fail("smart lists are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    _ = change.perform(NSSelectorFromString("removeFromParentWithAccountChangeItem:"), with: accountChange)
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not delete the smart list: \(saveErr?.localizedDescription ?? "the save failed")") }
+    printJSON(["deleted": true, "id": bareId(id)])
+
+case "reminder_templates":
+    ensureAccess()
+    guard let templates = storeTemplates() else {
+        fail("templates are not available: Reminders' store could not be read on this Mac")
+    }
+    printJSON(["templates": templates])
+
+case "reminder_template_create":
+    ensureAccess()
+    guard let name = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { fail("name is required") }
+    let list = findList(id: args["list_id"] as? String, name: args["list"] as? String)
+    guard let remStoreObj = makeREMStore(), let (saveReq, accountChange, _) = makeAccountSave(remStoreObj),
+          let listOID = remObjectID(entity: "REMCDList", uuid: list.calendarIdentifier),
+          let configCls = objc_getClass("REMTemplateConfiguration") as? AnyClass,
+          let uninit = (configCls as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue() as? NSObject else {
+        fail("templates are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    let initSel = NSSelectorFromString("initWithSourceListID:shouldSaveCompleted:")
+    guard let method = class_getInstanceMethod(configCls, initSel) else { fail("templates are not available on this Mac") }
+    typealias ConfigInit = @convention(c) (AnyObject, Selector, AnyObject?, Bool) -> AnyObject?
+    let includeCompleted = (args["include_completed"] as? Bool) == true
+    guard let config = unsafeBitCast(method_getImplementation(method), to: ConfigInit.self)(uninit, initSel, listOID as AnyObject, includeCompleted) as? NSObject,
+          let change = remCall3(saveReq, "addTemplateWithName:configuration:toAccountChangeItem:", name as NSString, config, accountChange) as? NSObject else {
+        fail("templates are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not create the template: \(saveErr?.localizedDescription ?? "the save failed")") }
+    guard let newID = remUUIDString(change) else { fail("the template was saved but its id could not be read back") }
+    printJSON(["id": newID, "name": name, "source_list": list.title, "source_list_id": list.calendarIdentifier, "include_completed": includeCompleted])
+
+case "reminder_template_apply":
+    ensureAccess()
+    guard let id = args["id"] as? String, !id.isEmpty else { fail("id is required") }
+    guard let remStoreObj = makeREMStore(),
+          let oid = remObjectID(entity: "REMCDTemplate", uuid: bareId(id)) else {
+        fail("templates are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    var err: NSError?
+    guard let templateObj = remCallWithError(remStoreObj, "fetchTemplateWithObjectID:error:", oid as AnyObject, &err) as? NSObject else {
+        fail("template not found (-1728): \(err?.localizedDescription ?? "no template has that id")")
+    }
+    guard let (saveReq, accountChange, _) = makeAccountSave(remStoreObj),
+          let change = remCall2(saveReq, "addListUsingTemplate:toAccountChangeItem:", templateObj, accountChange) as? NSObject else {
+        fail("templates are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    if let name = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+       change.responds(to: NSSelectorFromString("setName:")) {
+        _ = change.perform(NSSelectorFromString("setName:"), with: name as NSString)
+    }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not create the list from the template: \(saveErr?.localizedDescription ?? "the save failed")") }
+    guard let newID = remUUIDString(change) else { fail("the list was created but its id could not be read back") }
+    printJSON(["id": newID, "template_id": bareId(id)])
+
+case "reminder_template_delete":
+    ensureAccess()
+    guard let id = args["id"] as? String, !id.isEmpty else { fail("id is required") }
+    guard let remStoreObj = makeREMStore(),
+          let oid = remObjectID(entity: "REMCDTemplate", uuid: bareId(id)) else {
+        fail("templates are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    var err: NSError?
+    guard let templateObj = remCallWithError(remStoreObj, "fetchTemplateWithObjectID:error:", oid as AnyObject, &err) as? NSObject else {
+        fail("template not found (-1728): \(err?.localizedDescription ?? "no template has that id")")
+    }
+    guard let saveReq = makeREMSaveRequest(remStoreObj),
+          let change = saveReq.perform(NSSelectorFromString("updateTemplate:"), with: templateObj)?.takeUnretainedValue() as? NSObject,
+          change.responds(to: NSSelectorFromString("removeFromParentAccount")) else {
+        fail("templates are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    _ = change.perform(NSSelectorFromString("removeFromParentAccount"))
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not delete the template: \(saveErr?.localizedDescription ?? "the save failed")") }
+    printJSON(["deleted": true, "id": bareId(id)])
+
+case "reminder_attachments":
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    let r = findReminder(id: id)
+    guard let attachments = storeAttachments(reminderUUID: bareId(r.calendarItemIdentifier)) else {
+        fail("attachments are not available: Reminders' store could not be read on this Mac")
+    }
+    printJSON(["id": bareId(r.calendarItemIdentifier), "attachments": attachments])
+
+case "reminder_attachment_add_image":
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    guard let b64 = args["image_base64"] as? String, let data = Data(base64Encoded: b64), !data.isEmpty else { fail("image_base64 must be the base64 of an image file") }
+    guard data.count <= 5 * 1024 * 1024 else { fail("the image is over 5 MB") }
+    // The image's real dimensions, from the image itself: ReminderKit wants them with the file, and a wrong
+    // size would be stored as the attachment's size. Anything ImageIO cannot read is not an image we can add.
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = props[kCGImagePropertyPixelWidth] as? Int, let height = props[kCGImagePropertyPixelHeight] as? Int,
+          width > 0, height > 0 else { fail("that data is not a readable image") }
+    let filename = (args["filename"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "image.png"
+    let safeName = filename.replacingOccurrences(of: "/", with: "_")
+    // Staged under exactly the requested name, inside a private subdirectory: the store keeps the
+    // source file's name as the attachment's filename (verified against the real store), so a staging
+    // name with a unique prefix would become the name the app shows for the attachment.
+    let stageDir = FileManager.default.temporaryDirectory.appendingPathComponent("icloud-reminder-image-\(UUID().uuidString)")
+    let tmp = stageDir.appendingPathComponent(safeName)
+    defer { try? FileManager.default.removeItem(at: stageDir) }
+    do {
+        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        try data.write(to: tmp)
+    } catch { fail("the image could not be staged on this Mac") }
+    let r = findReminder(id: id)
+    // The attachments the reminder already has, so the save below can be confirmed against the store.
+    let attachmentsBefore = storeAttachments(reminderUUID: bareId(r.calendarItemIdentifier))
+    guard let (saveReq, change, _) = reminderChange(r),
+          let context = change.perform(NSSelectorFromString("attachmentContext"))?.takeUnretainedValue() as? NSObject else {
+        fail("image attachments are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    let sel = NSSelectorFromString("addImageAttachmentWithURL:width:height:error:")
+    guard context.responds(to: sel), let method = class_getInstanceMethod(type(of: context), sel) else {
+        fail("image attachments are not available on this Mac")
+    }
+    typealias AddImage = @convention(c) (AnyObject, Selector, AnyObject, UInt, UInt, UnsafeMutablePointer<NSError?>) -> AnyObject?
+    var addErr: NSError?
+    guard unsafeBitCast(method_getImplementation(method), to: AddImage.self)(context, sel, tmp as NSURL, UInt(width), UInt(height), &addErr) != nil else {
+        fail("could not add the image: \(addErr?.localizedDescription ?? "ReminderKit refused it")")
+    }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not save the attachment: \(saveErr?.localizedDescription ?? "the save failed")") }
+    // Confirm the save in the store before reporting success. A save that reports no error is not
+    // proof the attachment landed — this feature's read was pointed at the wrong table for a whole
+    // build, and nothing could tell. The new attachment must appear in the store read (a fresh row:
+    // a name the reminder did not have, or another copy of the staged name) within a short wait for
+    // the store to settle. When the store could not be read beforehand the check cannot run and the
+    // save stands as the bridge reported it.
+    if let before = attachmentsBefore {
+        let beforeNames = before.map { $0["filename"] as? String ?? "" }
+        var confirmed = false
+        for _ in 0..<10 where !confirmed {
+            if let now = storeAttachments(reminderUUID: bareId(r.calendarItemIdentifier)), now.count > before.count {
+                let nowNames = now.map { $0["filename"] as? String ?? "" }
+                confirmed = nowNames.contains { !beforeNames.contains($0) }
+                    || nowNames.filter { $0 == safeName }.count > beforeNames.filter { $0 == safeName }.count
+            }
+            if !confirmed { Thread.sleep(forTimeInterval: 0.2) }
+        }
+        guard confirmed else { fail("the attachment save reported success but the attachment could not be found in Reminders' store afterwards") }
+    }
+    printJSON(["id": bareId(r.calendarItemIdentifier), "filename": safeName, "width": width, "height": height, "bytes": data.count])
+
+case "reminder_attachment_add_file":
+    ensureAccess()
+    guard let id = args["id"] as? String else { fail("id is required") }
+    guard let b64 = args["file_base64"] as? String, let data = Data(base64Encoded: b64), !data.isEmpty else { fail("file_base64 must be the base64 of a file") }
+    guard data.count <= 5 * 1024 * 1024 else { fail("the file is over 5 MB") }
+    guard let filename = (args["filename"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) else { fail("filename is required") }
+    let safeName = filename.replacingOccurrences(of: "/", with: "_")
+    // The name must carry its extension: ReminderKit types the attachment from the staged file's name
+    // (verified against the real store on 2026-12-09: a .pdf is stored as com.adobe.pdf, a .txt as
+    // public.plain-text, a .zip as public.zip-archive), so an extensionless name would store the file
+    // untyped rather than as the document it is.
+    guard (safeName as NSString).pathExtension != "" else { fail("the file name needs its extension (for example report.pdf), so Reminders can type the file") }
+    // Staged under exactly the requested name, inside a private subdirectory, for the same reason as
+    // the image add: the store keeps the source file's name as the attachment's filename.
+    let stageDir = FileManager.default.temporaryDirectory.appendingPathComponent("icloud-reminder-file-\(UUID().uuidString)")
+    let tmp = stageDir.appendingPathComponent(safeName)
+    defer { try? FileManager.default.removeItem(at: stageDir) }
+    do {
+        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        try data.write(to: tmp)
+    } catch { fail("the file could not be staged on this Mac") }
+    let r = findReminder(id: id)
+    // The attachments the reminder already has, so the save below can be confirmed against the store.
+    let attachmentsBefore = storeAttachments(reminderUUID: bareId(r.calendarItemIdentifier))
+    guard let (saveReq, change, _) = reminderChange(r),
+          let context = change.perform(NSSelectorFromString("attachmentContext"))?.takeUnretainedValue() as? NSObject else {
+        fail("file attachments are not available: the private ReminderKit bridge could not run on this Mac")
+    }
+    let sel = NSSelectorFromString("addFileAttachmentWithURL:error:")
+    guard context.responds(to: sel), let method = class_getInstanceMethod(type(of: context), sel) else {
+        fail("file attachments are not available on this Mac")
+    }
+    // The runtime's own type encoding for this call is @32@0:8@16^@24: it returns the REMFileAttachment
+    // it created and reports failure through the error out-parameter. Verified live on 2026-12-09: a
+    // PDF, a text file and a zip each landed as a REMCDFileAttachment row (filename kept, typed from the
+    // extension) with the bytes in the account's Files folder, and read back from a fresh process.
+    typealias AddFile = @convention(c) (AnyObject, Selector, AnyObject, UnsafeMutablePointer<NSError?>) -> AnyObject?
+    var addErr: NSError?
+    guard unsafeBitCast(method_getImplementation(method), to: AddFile.self)(context, sel, tmp as NSURL, &addErr) != nil else {
+        fail("could not add the file: \(addErr?.localizedDescription ?? "ReminderKit refused it")")
+    }
+    var saveErr: NSError?
+    guard remSave(saveReq, &saveErr) else { fail("could not save the attachment: \(saveErr?.localizedDescription ?? "the save failed")") }
+    // Confirm the save in the store before reporting success, exactly like the image add: the new
+    // attachment must appear in the store read within a short wait for the store to settle. When the
+    // store could not be read beforehand the check cannot run and the save stands as reported.
+    if let before = attachmentsBefore {
+        let beforeNames = before.map { $0["filename"] as? String ?? "" }
+        var confirmed = false
+        for _ in 0..<10 where !confirmed {
+            if let now = storeAttachments(reminderUUID: bareId(r.calendarItemIdentifier)), now.count > before.count {
+                let nowNames = now.map { $0["filename"] as? String ?? "" }
+                confirmed = nowNames.contains { !beforeNames.contains($0) }
+                    || nowNames.filter { $0 == safeName }.count > beforeNames.filter { $0 == safeName }.count
+            }
+            if !confirmed { Thread.sleep(forTimeInterval: 0.2) }
+        }
+        guard confirmed else { fail("the attachment save reported success but the attachment could not be found in Reminders' store afterwards") }
+    }
+    printJSON(["id": bareId(r.calendarItemIdentifier), "filename": safeName, "bytes": data.count])
 
 case "reminder_url_attachment":
     // Diagnostic only (not exposed by the server): reads the REMURLAttachment directly, so a test can tell the
