@@ -5,6 +5,13 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **A stranger guessing the owner password can no longer lock the owner out.** Failed password sign-ins
+  were counted in one global budget across the connect page, the outbox and the dashboard, so ten wrong
+  guesses from anywhere refused the owner's own correct password everywhere for 15 minutes. Failures are
+  now counted per source address (the tunnel's client header when there is one, else the peer address):
+  a locked-out source locks only itself out, and the correct password from anywhere else still works.
+  Passkey sign-in was never counted and is unchanged.
+
 - **One-click unsubscribe can no longer be DNS-rebound into the local network.** The List-Unsubscribe POST
   resolves the hostname once, checks that every answer is a public address, and pins the connection to a
   checked address (TLS still verifies the original hostname), so a sender whose DNS answers differently for

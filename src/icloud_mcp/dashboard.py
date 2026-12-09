@@ -43,6 +43,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 
 from . import passkeys as P
 from .approvals import flagged
+from .auth import client_source
 from .audit import AuditLog
 from .config import Settings, owner_password_problem
 

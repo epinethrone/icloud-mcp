@@ -78,6 +78,7 @@ async def test_everything_needs_a_session(web):
         assert r.status_code == 303
 
 
+
 async def test_password_sign_in_sets_a_strict_cookie_and_wrong_passwords_lock_out(web):
     app, mcp, provider, _ = web()
     async with client(app) as c:
@@ -93,7 +94,7 @@ async def test_password_sign_in_sets_a_strict_cookie_and_wrong_passwords_lock_ou
     token = cookie.split(";")[0].split("=", 1)[1]
     assert token not in json.dumps(stored)                      # only the hash is on disk
     for _ in range(9):
-        provider.record_failure()
+        provider.record_failure()                      # this harness presents no client address, so its attempts share the empty source; the wrong attempt above was the tenth
     async with client(app) as c:
         r = await c.post("/dashboard/signin", data={"password": PASSWORD}, headers=SAME)
         assert r.status_code == 429
@@ -206,6 +207,17 @@ async def test_passkey_registration_and_sign_in_through_the_pages(web):
     assert via == ["passkey “Desk key”"]
 
 
+async def test_a_lockout_from_another_address_does_not_lock_out_this_one(web):
+    app, mcp, provider, _ = web()
+    for _ in range(10):
+        provider.record_failure("198.51.100.23")       # privacy-ok: documentation-range test address
+    assert not provider.login_allowed("198.51.100.23")
+    assert provider.login_allowed("")                  # a stranger guessing locks only their own address out
+    async with client(app) as c:
+        r = await c.post("/dashboard/signin", data={"password": PASSWORD}, headers=SAME)
+        assert r.status_code == 303
+
+
 async def test_a_password_lockout_does_not_lock_out_the_passkey(web):
     pytest.importorskip("webauthn")
     app, mcp, provider, _ = web()
@@ -214,7 +226,7 @@ async def test_a_password_lockout_does_not_lock_out_the_passkey(web):
     opts = store.registration_options()
     store.register(opts["ticket"], dev.create(opts["publicKey"]), "Phone")
     for _ in range(10):
-        provider.record_failure()
+        provider.record_failure()                      # same empty source as this harness presents
     async with client(app) as c:
         r = await c.post("/dashboard/signin", data={"password": PASSWORD}, headers=SAME)
         assert r.status_code == 429 and "or use your passkey" in r.text

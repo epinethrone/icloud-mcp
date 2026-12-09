@@ -72,7 +72,7 @@ class OwnerOAuthProvider:
         self.refresh: dict[str, dict[str, Any]] = {}
         self.codes: dict[str, AuthorizationCode] = {}
         self.pending: dict[str, dict[str, Any]] = {}
-        self.failures: list[float] = []
+        self.failures: dict[str, list[float]] = {}    # sign-in failures by source address: one source locks only itself out
         self.audit: Any = None                        # the activity log, set by create_server
         # Diagnostics only, never persisted: fingerprints (hashes) of tokens that were rotated, and log rate limiting.
         self._rotated: dict[str, float] = {}
@@ -414,13 +414,21 @@ class OwnerOAuthProvider:
                 self._save()
 
     # -- brute-force protection ------------------------------------------------------------
-    def login_allowed(self) -> bool:
+    # Counted per source address, not globally: a stranger guessing the owner password used to
+    # spend the one shared budget and lock the owner out of every sign-in page at once. The correct
+    # password from a source that has not been guessing is never refused. Passkey sign-in is not
+    # counted at all (it cannot be guessed), so it stays available throughout.
+    def login_allowed(self, source: str = "") -> bool:
         now = time.time()
-        self.failures = [t for t in self.failures if now - t < _FAILURE_WINDOW]
-        return len(self.failures) < _MAX_FAILURES
+        recent = [t for t in self.failures.get(source, []) if now - t < _FAILURE_WINDOW]
+        if recent:
+            self.failures[source] = recent
+        else:
+            self.failures.pop(source, None)
+        return len(recent) < _MAX_FAILURES
 
-    def record_failure(self) -> None:
-        self.failures.append(time.time())
+    def record_failure(self, source: str = "") -> None:
+        self.failures.setdefault(source, []).append(time.time())
 
 
 # ---------------------------------------------------------------------------
@@ -518,6 +526,14 @@ def _page(provider: OwnerOAuthProvider, pid: str, error: str = "", status: int =
     return HTMLResponse(body, status_code=status, headers=_HEADERS)
 
 
+def client_source(request: Request) -> str:
+    """The address a request came from, for the per-source sign-in lockout. The server is reached
+    through its tunnel or locally (the port binds loopback), so the tunnel's client header names
+    the real caller; without one, the immediate peer is all there is."""
+    forwarded = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return forwarded or (request.client.host if request.client else "")
+
+
 def register_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Settings) -> None:
     @mcp.custom_route("/login", methods=["GET"])
     async def login_get(request: Request) -> Response:
@@ -534,11 +550,12 @@ def register_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Settings) 
             if url and getattr(provider, "audit", None) is not None:
                 provider.audit.record("app.denied", actor="owner", via="password", summary=f"Refused to connect {name}")
             return RedirectResponse(url, status_code=302, headers=_HEADERS) if url else _page(provider, pid)
-        if not provider.login_allowed():
+        source = client_source(request)
+        if not provider.login_allowed(source):
             return _page(provider, pid, "Too many failed attempts. Try again in 15 minutes.", 429)
         supplied = str(form.get("password", ""))
         if not hmac.compare_digest(supplied.encode(), settings.owner_password.encode()):
-            provider.record_failure()
+            provider.record_failure(source)
             log.warning("Failed owner-password attempt")
             if getattr(provider, "audit", None) is not None:
                 provider.audit.record("signin.password", actor="unknown", ok=False, summary="Wrong owner password on the connect page")
