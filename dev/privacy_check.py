@@ -406,7 +406,9 @@ def main(base: str | None) -> int:
                         continue
                     problems += scan_image(f"commit {sha[:8]} {path}", data, patterns)
     for p in problems:
-        print(p)
+        # A problem string holds only a path, a line number and a category — never a matched value
+        # (that invariant is what scan() is built on), so printing one logs no sensitive data.
+        print(p)  # codeql[py/clear-text-logging-sensitive-data]
     print(f"privacy check: {len(problems)} problem(s)" if problems else "privacy check: clean")
     return 1 if problems else 0
 
