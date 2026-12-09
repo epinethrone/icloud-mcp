@@ -5,6 +5,8 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **The direct-send tradeoff is now stated where the settings live.** The README security section, the settings table and .env.example say plainly that turning off send approval (mail, iMessage or calendar invites) means a prompt-injected agent can send in a single call with no human check (injection = send), and that safety screening is advisory only: it warns, it never blocks.
+
 - **READ_ONLY now means it everywhere.** health_refresh_data was annotated as a read, but it runs a
   command on the Mac and stores the export that comes back, so a read-only server could still make the
   Mac do work and write files. It is annotated as the write it is and, like the other writes, is not

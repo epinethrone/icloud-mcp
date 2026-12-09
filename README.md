@@ -314,6 +314,10 @@ With the default `SEND_REQUIRES_APPROVAL=true`, `mail_send_message`, `mail_reply
 
 A connector that can read your mail and act for you is a prompt-injection target: a hostile email or invitation can contain text that tries to steer the agent. The server labels all such content as untrusted and tells agents to treat it as data, but **that is a request to a language model, not a guarantee**. What actually protects you is configuration:
 
+**Turning approval off means injection = send.** With `SEND_REQUIRES_APPROVAL=false` (or `IMESSAGE_SEND_REQUIRES_APPROVAL=false`, or `ALLOW_CALENDAR_INVITES=true`), there is no human in the loop at all: an agent steered by hostile text in a mail, message or invitation can send mail, send an iMessage or email invitations in a single tool call, and it is gone before anyone sees it. The allowlists and caps still limit who receives it, but nothing checks the content. Only turn approval off if you accept that tradeoff.
+
+**Safety screening is advisory only.** The built-in patterns (and any `SAFETY_SCREEN` classifier) only attach `safety_warnings` to results; they never block, refuse or filter anything, and hostile text phrased outside the patterns draws no warning at all. Screening is a hint for you and the agent, not a barrier; the barrier is approval, above.
+
 | Risk | Default | Setting |
 |---|---|---|
 | Agent sends mail on injected instructions | Sending only **queues** the message for your approval on `/dashboard/approvals` (`/outbox` with `DASHBOARD=false`; locally: saves it to Drafts) | `SEND_REQUIRES_APPROVAL=true` |
@@ -337,7 +341,7 @@ Most clients can also ask you before a tool runs (in Claude, "ask before use" pe
 - iCloud credentials exist only in the server environment or the macOS Keychain. Clients hold short-lived bearer tokens for *this* server.
 - Clients may register dynamically, but nothing is authorized without the owner password. Redirect hosts are restricted. Tokens are stored as SHA-256 hashes (file mode 600). The approval and outbox pages lock after 10 wrong passwords in 15 minutes (server-wide; existing tokens keep working). The lock covers the password only: a dashboard passkey still signs in, so wrong passwords from someone else cannot lock the owner out. Failed sign-ins held back by the lock are written as one summary when the window ends, and sign-in tickets are signed with a per-process key, count as used only after a passkey sign-in succeeds and are voided by a restart, so neither a flood nor a forged ticket can push the owner's passkey sign-in aside.
 - Every refused sign-in renewal is logged with its reason (already rotated, expired, wrong client, not recognised), never with token values, and unauthenticated callers cannot flood the log: `docker compose logs icloud-mcp | grep 'oauth:'`.
-- Text from mail, events, notes and files is stripped of invisible steering characters (Unicode tag characters, zero-width spaces, direction overrides; the marks Kurdish, Persian and Arabic text need are kept), and results carry `safety_warnings` when the text addresses an AI, asks for passwords or codes, or says bank details changed (English and Dutch).
+- Text from mail, events, notes and files is stripped of invisible steering characters (Unicode tag characters, zero-width spaces, direction overrides; the marks Kurdish, Persian and Arabic text need are kept), and results carry `safety_warnings` when the text addresses an AI, asks for passwords or codes, or says bank details changed (English and Dutch). Those warnings are advisory only: screening never blocks or filters anything, and enforcement happens only at owner approval, which is why turning approval off removes the only barrier (injection = send).
 - Every tool error is scrubbed before it reaches the agent: passwords and tokens masked, URLs cut to their host (iCloud DAV paths carry the account id), invisible characters removed. Health-check and unexpected errors, which may quote a server response, also drop account addresses and long numbers.
 - The MCP endpoint validates `Host` and `Origin`. Tool results carry an untrusted-content notice. HTTP-client request logging is disabled so account identifiers do not reach the logs.
 - The Mac bridge runs on its own private TLS port with a self-signed certificate the helper pins by fingerprint, plus a bearer token. It is never served on the public address or through the tunnel. The server sends only an operation name and validated arguments from a fixed list, never script text.
@@ -602,7 +606,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `IMESSAGE_MAX_AGE_DAYS` | 0 | 0 = the whole history; a number limits every read to that many days |
 | `IMESSAGE_HIDE_SHORT_CODES` | true | Hides service senders (banks, delivery, one-time codes): any sender that is not an email or a full phone number |
 | `IMESSAGE_NEVER_SEND` | empty | Handles nothing is ever sent to (your own assistant's Apple ID, say); its chat is labelled as the assistant's |
-| `IMESSAGE_ALLOW_SEND`, `IMESSAGE_SEND_REQUIRES_APPROVAL` | false, true | Allow `imessage_send_message`; every iMessage then waits for your approval on the dashboard, whatever the mail setting |
+| `IMESSAGE_ALLOW_SEND`, `IMESSAGE_SEND_REQUIRES_APPROVAL` | false, true | Allow `imessage_send_message`; every iMessage then waits for your approval on the dashboard, whatever the mail setting. Setting the approval half to `false` sends directly, so a prompt-injected agent can text in one call (injection = send) |
 | `IMESSAGE_SEND_ALLOWLIST` | empty | Who may receive an iMessage (handles or chat ids); empty means nobody, `*` anyone |
 | `TOOLS` | all | `essential`, areas (`mail`, `calendar`, `contacts`, `reminders`, `notes`, `drive`, `maps`, `imessage`, `photos`, `health`) and/or tool names to expose; everything else is not registered at all. An unknown name stops the server and lists the real ones |
 | `BRIDGE_TOKEN`, `BRIDGE_BIND` | empty, 127.0.0.1 | Mac helper secret (32+ characters) and the address its private port is published on |
@@ -611,9 +615,9 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `BRIDGE_JOB_TIMEOUT_SECONDS` | 60 | How long a tool call waits for the Mac (at most `TOOL_TIMEOUT_SECONDS` minus 5, so its own message arrives) |
 | `READ_ONLY` | false | No sending (not even drafts), moving, deleting, or calendar, contact, reminder, note or file changes |
 | `ALLOW_SEND` | true | false = agents can only save drafts |
-| `SEND_REQUIRES_APPROVAL` | true | Queue outgoing mail for browser approval (locally: save it to Drafts) |
+| `SEND_REQUIRES_APPROVAL` | true | Queue outgoing mail for browser approval (locally: save it to Drafts). `false` sends directly: a prompt-injected agent can then send in one call, with no human check (injection = send) |
 | `OUTBOX_TTL_SECONDS`, `OUTBOX_MAX` | 86400, 20 | Queue lifetime and size |
-| `ALLOW_CALENDAR_INVITES` | false | Allow attendees (iCloud then emails invitations, updates and cancellations): `true`, or `approve` to hold each such change for you on the dashboard |
+| `ALLOW_CALENDAR_INVITES` | false | Allow attendees (iCloud then emails invitations, updates and cancellations): `true` sends them as the agent makes the change, so a prompt-injected agent can invite in one call (injection = send); or `approve` to hold each such change for you on the dashboard |
 | `SEND_ALLOWLIST` | empty | Only these addresses or domains may receive mail (`@example.org,friend@example.com`) |
 | `MAX_RECIPIENTS` | 25 | Per message |
 | `ALLOW_PERMANENT_DELETE` | false | Allow deleting mail from Trash |
