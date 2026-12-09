@@ -33,7 +33,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-VERSION = "0.9.7"
+VERSION = "0.9.8"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPS_DIR = os.path.join(HERE, "ops")
 DEFAULT_CONFIG = os.path.expanduser("~/.config/icloud-mac-helper/config.json")
@@ -904,7 +904,7 @@ def selftest_write():
             ok, r2, e = run_op("reminder_list_delete", {"list_id": lid2, "name": stamp + " sections list", "delete_reminders": True}, 120)
             step("reminder_list_delete (sections cleanup)", ok, None if ok else e)
 
-    # 0.9.7: flagged and Urgent states, a pinned Groceries list, a smart list, a template, an image attachment and
+    # 0.9.8: flagged and Urgent states, a pinned Groceries list, a smart list, a template, an image attachment and
     # file attachments, all in scratch lists that are deleted afterwards
     lid3 = smart_id = template_id = applied_id = None
     try:

@@ -1,6 +1,6 @@
 """Flagged and Urgent reminders, pinned and Groceries lists, smart lists, templates and image attachments:
 what the server sends to the Mac, what it refuses before the Mac is asked, and how the results come back.
-All of it lives in the private ReminderKit bridge on the Mac (helper 0.9.7); EventKit exposes none of it,
+All of it lives in the private ReminderKit bridge on the Mac (helper 0.9.8); EventKit exposes none of it,
 which the CHANGELOG entry for 0.9.0 already said of attachments and flags in so many words."""
 import asyncio
 import json
@@ -109,4 +109,4 @@ def test_the_new_ops_are_in_both_ops_tables():
                "reminder_template_create", "reminder_template_apply", "reminder_template_delete", "reminder_attachments",
                "reminder_attachment_add_image", "reminder_attachment_add_file"):
         assert op in bridge_mod.OPS
-        assert bridge_mod.OP_MIN_HELPER[op] == "0.9.7"
+        assert bridge_mod.OP_MIN_HELPER[op] == "0.9.8"
