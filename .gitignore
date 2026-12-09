@@ -15,6 +15,7 @@
 !Dockerfile
 !docker-compose.yml
 !pyproject.toml
+!requirements.lock
 !packaging/
 !packaging/mcpb/
 !packaging/mcpb/*.py
