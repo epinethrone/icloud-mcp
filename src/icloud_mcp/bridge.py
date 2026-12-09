@@ -61,6 +61,8 @@ OP_MIN_HELPER: dict[str, str] = {
     "note_checklist_restore": "0.9.3",
     # 0.9.4: listing and fetching a note's attachments, through the helper's notes bridge
     "note_attachments": "0.9.4", "note_attachment_data": "0.9.4", "note_attachment_add": "0.9.4",
+    # 0.9.6: read-only Photos through the helper's PhotoKit program
+    "photos_search": "0.9.6", "photos_albums": "0.9.6", "photos_metadata": "0.9.6", "photos_data": "0.9.6",
     # 0.9.0: URL, tags and location alarms on reminders
     **{f"{op}.{arg}": "0.9.0" for op, args in (("reminder_create", ("url", "tags", "location_latitude", "location_longitude",
                                                      "location_title", "location_radius_meters", "location_proximity")),
@@ -141,6 +143,13 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
     "maps_travel_time": {"origin": ("str", True, 500), "destination": ("str", True, 500), "mode": ("str", False, 10),
                          "depart_at": ("iso", False, 40), "arrive_at": ("iso", False, 40), "alternatives": ("bool", False, 0)},
     "maps_search": {"query": ("str", True, 200), "near": ("str", False, 500), "limit": ("int", False, 20)},
+    # Photos (bin/photos-cli, PhotoKit; read-only: search, albums, metadata and image data from the owner's own library)
+    "photos_search": {"after": ("iso", False, 40), "before": ("iso", False, 40), "person": ("str", False, 200),
+                      "place": ("str", False, 200), "keyword": ("str", False, 200), "album_id": ("str", False, 500),
+                      "media_type": ("str", False, 10), "favorites_only": ("bool", False, 0), "limit": ("int", False, 200)},
+    "photos_albums": {},
+    "photos_metadata": {"id": ("str", True, 500)},
+    "photos_data": {"id": ("str", True, 500), "size": ("str", False, 10), "max_bytes": ("int", False, 7340032)},
     # iMessage (ops/imessage.py; the owner's own ~/Library/Messages/chat.db, read-only)
     "imessage_chats": {"limit": ("int", False, 1000), "since": ("iso", False, 40), "include_archived": ("bool", False, 0),
                        "exclude": ("str", False, 4000)},

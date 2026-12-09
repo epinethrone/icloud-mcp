@@ -33,7 +33,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-VERSION = "0.9.5"
+VERSION = "0.9.6"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPS_DIR = os.path.join(HERE, "ops")
 DEFAULT_CONFIG = os.path.expanduser("~/.config/icloud-mac-helper/config.json")
@@ -99,6 +99,13 @@ OPS = {
     "maps_travel_time": {"origin": ("str", True, 500), "destination": ("str", True, 500), "mode": ("str", False, 10),
                          "depart_at": ("iso", False, 40), "arrive_at": ("iso", False, 40), "alternatives": ("bool", False, 0)},
     "maps_search": {"query": ("str", True, 200), "near": ("str", False, 500), "limit": ("int", False, 20)},
+    # Photos (bin/photos-cli, PhotoKit; read-only: search, albums, metadata and image data from the owner's own library)
+    "photos_search": {"after": ("iso", False, 40), "before": ("iso", False, 40), "person": ("str", False, 200),
+                      "place": ("str", False, 200), "keyword": ("str", False, 200), "album_id": ("str", False, 500),
+                      "media_type": ("str", False, 10), "favorites_only": ("bool", False, 0), "limit": ("int", False, 200)},
+    "photos_albums": {},
+    "photos_metadata": {"id": ("str", True, 500)},
+    "photos_data": {"id": ("str", True, 500), "size": ("str", False, 10), "max_bytes": ("int", False, 7340032)},
     # iMessage (ops/imessage.py; the owner's own ~/Library/Messages/chat.db, read-only)
     "imessage_chats": {"limit": ("int", False, 1000), "since": ("iso", False, 40), "include_archived": ("bool", False, 0),
                        "exclude": ("str", False, 4000)},
@@ -131,6 +138,10 @@ NOTES_BRIDGE_OPS = frozenset({"note_attachments", "note_attachment_data", "note_
 # Apple Maps: travel times and place search through MapKit, a small program built by install.sh like the Reminders one.
 MAPS_BIN = os.path.join(HERE, "bin", "maps-cli")
 MAPS_OPS = frozenset({"maps_travel_time", "maps_search"})
+# Photos: read-only search, albums, metadata and image data through PhotoKit, a small program built by install.sh like the Maps one.
+PHOTOS_BIN = os.path.join(HERE, "bin", "photos-cli")
+PHOTOS_OPS = frozenset({"photos_search", "photos_albums", "photos_metadata", "photos_data"})
+PHOTOS_GRANT = 'Photos access for "iCloud Mac Helper (Photos)" (System Settings > Privacy & Security > Photos)'
 # iMessage: the owner's own Messages history, read by a fixed script with Apple's Python, like iCloud Drive.
 IMESSAGE_SCRIPT = os.path.join(OPS_DIR, "imessage.py")
 IMESSAGE_OPS = frozenset({"imessage_chats", "imessage_read", "imessage_search", "imessage_send"})
@@ -242,6 +253,8 @@ def build_command(op, args):
         return [EVENTKIT_BIN, op, payload]
     if op in MAPS_OPS:
         return [MAPS_BIN, op, payload]
+    if op in PHOTOS_OPS:
+        return [PHOTOS_BIN, op, payload]
     if op in DRIVE_OPS:
         return [sys.executable, "-I", DRIVE_SCRIPT, op, payload]
     if op in IMESSAGE_OPS:
@@ -463,7 +476,7 @@ def run_one(op, args, timeout=60, extra=None):
     """Run one operation. Returns (ok, result, error). The child is killed if it exceeds the timeout.
     `extra` is added AFTER validation and only by the helper itself; it is the one sanctioned way to add anything post-validation."""
     if op not in OPS or (op not in OP_FILES and op not in EVENTKIT_OPS and op not in DRIVE_OPS and op not in SHORTCUT_OPS
-                         and op not in MAPS_OPS and op not in IMESSAGE_OPS and op not in HEALTH_OPS):
+                         and op not in MAPS_OPS and op not in PHOTOS_OPS and op not in IMESSAGE_OPS and op not in HEALTH_OPS):
         return False, None, "unknown operation"
     try:
         clean = validate_args(op, args)
@@ -482,6 +495,8 @@ def run_one(op, args, timeout=60, extra=None):
             return False, None, "the Reminders program (bin/reminders-eventkit) is missing or not executable; run install.sh again on this Mac"
         if op in MAPS_OPS:
             return False, None, "the Maps program (bin/maps-cli) is missing or not executable; run install.sh again on this Mac"
+        if op in PHOTOS_OPS:
+            return False, None, "the Photos program (bin/photos-cli) is missing or not executable; run install.sh again on this Mac"
         return False, None, "osascript was not found (this helper only runs on macOS)"
     if proc.returncode != 0:
         return False, None, _friendly(proc.stderr.decode("utf-8", "replace"))
@@ -715,6 +730,17 @@ def selftest(cfg_path=None):
     checks["platform"]["reminders_binary"] = os.access(EVENTKIT_BIN, os.X_OK)
     checks["platform"]["notes_binary"] = os.access(NOTES_BIN, os.X_OK)
     checks["platform"]["maps_binary"] = os.access(MAPS_BIN, os.X_OK)
+    checks["platform"]["photos_binary"] = os.access(PHOTOS_BIN, os.X_OK)
+
+    # Photos is optional: it only matters if the server has ENABLE_PHOTOS on, so a refusal here is reported but does not fail the
+    # self-test. Only a count is reported, never a title or a file name.
+    t0 = time.time()
+    ok, result, error = run_op("photos_albums", {}, timeout=60) if checks["platform"]["photos_binary"] else (False, None, "the Photos program is not installed")
+    checks["photos_access"] = {"ok": True, "available": ok, "seconds": round(time.time() - t0, 2)}
+    if ok:
+        checks["photos_access"]["albums"] = len(result["albums"])
+    else:
+        checks["photos_access"]["note"] = "Photos is not available yet (%s). Only needed if you enable Photos on the server; it needs %s." % (error, PHOTOS_GRANT)
     t0 = time.time()
     ok, result, error = run_op("reminder_lists", {}, timeout=60)
     checks["reminders_access"] = {"ok": ok, "seconds": round(time.time() - t0, 2)}
