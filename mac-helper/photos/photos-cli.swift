@@ -12,6 +12,7 @@
 //   the file name, which is where screenshot and camera names carry their text.
 // Place search works from each photo's recorded coordinates, reverse-geocoded on this Mac and matched by name.
 import Foundation
+import AppKit
 import Photos
 import CoreLocation
 import ImageIO
@@ -272,18 +273,18 @@ func doData() {
     let manager = PHImageManager.default()
 
     if size == "preview" {
-        // macOS PhotoKit has no requestImage: take the asset's data and thumbnail it with ImageIO.
+        // Ask PhotoKit for a rendition at the preview size: loading the whole original just to
+        // thumbnail it here would hold a large RAW file in memory in full for a 1024-pixel result.
         let opts = PHImageRequestOptions()
         opts.version = .current
         opts.isNetworkAccessAllowed = true
-        var got: Data? = nil, done = false
-        manager.requestImageDataAndOrientation(for: asset, options: opts) { d, _, _, _ in got = d; done = true }
-        guard pump(90, { done }), let full = got else { fail("Photos did not return this photo's data within 90 seconds (it may still be downloading from iCloud)") }
-        guard let source = CGImageSourceCreateWithData(full as CFData, nil),
-              let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                                                           kCGImageSourceThumbnailMaxPixelSize: 1024,
-                                                                           kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else {
-            fail("this photo has no preview rendition Photos can make")
+        opts.deliveryMode = .highQualityFormat
+        opts.resizeMode = .exact
+        var image: NSImage? = nil, done = false
+        manager.requestImage(for: asset, targetSize: CGSize(width: 1024, height: 1024), contentMode: .aspectFit, options: opts) { img, _ in image = img; done = true }
+        guard pump(90, { done }), let nsImage = image,
+              let thumb = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            fail("Photos did not return a preview of this photo within 90 seconds (it may still be downloading from iCloud)")
         }
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { fail("could not encode the preview") }
@@ -299,15 +300,30 @@ func doData() {
     if let resource = PHAssetResource.assetResources(for: asset).first, let known = resourceSize(resource), known > maxBytes {
         fail("this photo is \(known) bytes, over the \(maxBytes)-byte limit; ask for size \"preview\" for a smaller rendition, or raise max_bytes up to 7340032")
     }
-    let opts = PHImageRequestOptions()
-    opts.version = .current
-    opts.isNetworkAccessAllowed = true
-    var got: Data? = nil, done = false
-    manager.requestImageDataAndOrientation(for: asset, options: opts) { d, _, _, _ in got = d; done = true }
-    guard pump(90, { done }), let data = got else { fail("Photos did not return this photo's data within 90 seconds (it may still be downloading from iCloud)") }
-    if data.count > maxBytes {
-        fail("this photo is \(data.count) bytes, over the \(maxBytes)-byte limit; ask for size \"preview\" for a smaller rendition, or raise max_bytes up to 7340032")
+    guard let resource = PHAssetResource.assetResources(for: asset).first else { fail("this photo has no file Photos can read") }
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("icloud-photos-\(UUID().uuidString)")
+    FileManager.default.createFile(atPath: tmp.path, contents: nil)
+    guard let handle = try? FileHandle(forWritingTo: tmp) else { fail("could not stage this photo on this Mac") }
+    defer { try? handle.close(); try? FileManager.default.removeItem(at: tmp) }
+    let ropts = PHAssetResourceRequestOptions()
+    ropts.isNetworkAccessAllowed = true
+    var received = 0, finished = false, over = false
+    var loadError: Error? = nil
+    let requestID = PHAssetResourceManager.default().requestData(for: resource, options: ropts, dataReceivedHandler: { chunk in
+        received += chunk.count
+        if received > maxBytes { over = true; return }
+        handle.write(chunk)
+    }, completionHandler: { error in loadError = error; finished = true })
+    guard pump(90, { finished || over }) else {
+        PHAssetResourceManager.default().cancelDataRequest(requestID)
+        fail("Photos did not return this photo's data within 90 seconds (it may still be downloading from iCloud)")
     }
+    if over {
+        PHAssetResourceManager.default().cancelDataRequest(requestID)
+        fail("this photo is over the \(maxBytes)-byte limit; ask for size \"preview\" for a smaller rendition, or raise max_bytes up to 7340032")
+    }
+    if let loadError { fail("Photos could not read this photo: \(loadError.localizedDescription)") }
+    guard finished, let data = try? Data(contentsOf: tmp) else { fail("could not read the staged photo") }
     let uti = PHAssetResource.assetResources(for: asset).first?.uniformTypeIdentifier ?? "public.image"
     let type = UTType(uti)
     printJSON(["id": asset.localIdentifier, "filename": filename(of: asset),

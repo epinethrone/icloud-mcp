@@ -3742,7 +3742,7 @@ def main(argv: list[str] | None = None) -> None:
         start_admin_listener(build_admin_app(s, mcp, provider, ensure_admin_token(s.data_dir)), s.admin_port)
         log.info("Admin API listening on 127.0.0.1:%s (loopback only; token in DATA_DIR/admin-token)", s.admin_port)
     start_warmup(mcp, s)
-    uvicorn.run(app, host=s.host, port=s.port, log_level="info")
+    uvicorn.run(app, host=s.host, port=s.port, log_level="info", access_log=False)   # request lines carry query strings (a pending id rides in /login?p=...); the bridge and admin listeners keep theirs off too
 
 
 if __name__ == "__main__":

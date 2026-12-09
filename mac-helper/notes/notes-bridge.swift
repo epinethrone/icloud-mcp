@@ -538,6 +538,9 @@ func opAttachmentData(id: String, attachmentId: String, maxBytes: Int) -> [Strin
 }
 
 func opAttachmentAdd(id: String, uti: String, filename: String, base64: String) -> [String: Any] {
+    // The length is refused on the base64 string itself, before decoding: a string longer than the
+    // largest allowed file can encode to never becomes bytes in memory at all.
+    guard base64.count <= (7_340_032 / 3 + 2) * 4 else { fail("the file is over the limit of 7340032 bytes. Nothing was added.") }
     guard let data = Data(base64Encoded: base64) else { fail("content_base64 is not valid base64; nothing was added") }
     guard data.count <= 7_340_032 else { fail("the file is \(data.count) bytes; the limit is 7340032. Nothing was added.") }
     var result: [String: Any]?
