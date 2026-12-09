@@ -74,5 +74,5 @@ jobs:
           python-version: "3.12"
       - name: Audit the pinned dependencies
         run: |
-          pip install pip-audit
+          pip install --require-hashes -r requirements-audit.lock
           pip-audit -r requirements.lock
