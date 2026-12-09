@@ -1,6 +1,6 @@
 """Sections inside a reminders list and subtasks under a reminder: what the server sends to the Mac, what it refuses
 before the Mac is asked, and how the results come back. Both features live in the private ReminderKit bridge on the
-Mac (helper 0.9.2); EventKit has neither, which the CHANGELOG entry for 0.9.0 said in so many words."""
+Mac (helper 0.9.6); EventKit has neither, which the CHANGELOG entry for 0.9.0 said in so many words."""
 import asyncio
 import json
 

@@ -6,7 +6,8 @@ so this small helper runs on your Mac and does the work when the server asks.
 **How it works.** The helper connects *out* to a private HTTPS port of your server and asks "any work?". It opens no listening port.
 The server never sends script text: only an operation name and validated arguments from a fixed list. Reminders operations run a
 small EventKit program (`bin/reminders-eventkit`, built from `eventkit/` on your Mac by the installer); Notes operations run a static
-script in `ops/`; iCloud Drive and Health run the fixed scripts `ops/drive.py` and `ops/health.py`. All of them receive their arguments as one JSON value in `argv`, so text
+script in `ops/`, and for checklist state — which lives in Notes' private data model, where the scripting interface cannot see it —
+the helper runs a small program (`bin/notes-bridge`, built from `notes/`) around those scripts; iCloud Drive and Health run the fixed scripts `ops/drive.py` and `ops/health.py`. All of them receive their arguments as one JSON value in `argv`, so text
 from a reminder, a note, a file or an AI can never become code.
 The connection uses a self-signed certificate that the helper pins by fingerprint, plus a bearer token.
 
@@ -23,7 +24,7 @@ network path to the server's bridge port (your home network or your VPN). It onl
    ```bash
    ./install.sh
    ```
-   It asks for the bridge address, the token (hidden) and the fingerprint, builds the Reminders program, the PDF reader and the Maps program, runs the
+   It asks for the bridge address, the token (hidden) and the fingerprint, builds the Reminders program, the Notes program, the PDF reader and the Maps program, runs the
    self-test, and installs a LaunchAgent. Do this while you are at the Mac and it is unlocked: macOS cannot show its permission prompts on the lock screen.
 3. macOS asks two separate things. Click **Allow** on both:
    * **"iCloud Mac Helper (Reminders)" would like full access to your Reminders.** This is the grant Reminders needs. If you missed it:
@@ -40,7 +41,10 @@ syncs to your other devices by itself. Paths can't leave that folder, and nothin
 Apple's own `trash` command. Files offloaded by "Optimise Mac Storage" are downloaded on demand with Apple's `brctl`. PDFs are read by a
 small PDFKit program (`bin/pdf-text`) that the installer builds, and Word, RTF, ODT and HTML files by Apple's `textutil`.
 Apple Maps travel times and place search (`ENABLE_MAPS`) run through a small MapKit program (`bin/maps-cli`), also built by the
-installer. It needs no permission and never uses this Mac's location: places are only what the agent passes.
+installer. It needs no permission and never uses this Mac's location: places are only what the agent passes. Place results
+include opening hours and `open_now` when Apple Maps knows them; the hours sit on the map item's underlying place data
+rather than a public MapKit property, so the program reads them defensively and omits both fields when they are absent
+or malformed.
 Messages (`ENABLE_IMESSAGE`) are read from this Mac user's own `~/Library/Messages/chat.db`, read-only, by `ops/imessage.py`
 with the same Python and its Full Disk Access; no other user's Messages are ever opened.
 Sending (`IMESSAGE_ALLOW_SEND`) goes through Messages with a static script (`ops/imessage_send.js`), iMessage only. Handles listed
@@ -99,7 +103,8 @@ To also prove the write operations on this Mac, run it with `--selftest-write`. 
 `x-apple-reminder://` id), completes and deletes one temporary reminder; creates a temporary list with a repeating reminder
 with alerts, lists it as completed, renames the list and deletes it; creates a section in a temporary list, puts a reminder in it,
 adds a subtask to that reminder, completes the subtask and takes the reminder back out of the section;
-and creates and deletes one temporary note (both named `icloud-mac-helper selftest ...`), removing them even if a step fails. It touches your data, so
+and creates and deletes two temporary notes (one plain, one a Markdown checklist that is read back and has an item ticked;
+both named `icloud-mac-helper selftest ...`), removing them even if a step fails. It touches your data, so
 it is never run automatically.
 
 ## Uninstall
@@ -121,13 +126,17 @@ it is never run automatically.
   (`completed=only` or `all`). Since 0.5.0: repeat rules (daily or coarser), extra alerts, and creating, renaming and deleting lists.
 * The Reminders program is rebuilt only when its source changes, and the same source always gives the same program, so reinstalling
   keeps the Reminders permission. The JXA Reminders scripts in `ops/` are no longer run; they stay as reference for things EventKit
-  cannot do (tags, attachments). Sections and subtasks also have no EventKit API; since 0.9.2 the Reminders program does them through
+  cannot do (tags, attachments). Sections and subtasks also have no EventKit API; since 0.9.6 the Reminders program does them through
   the private ReminderKit framework, guarded so a changed private API fails those operations with a clear message instead of
   corrupting anything, and saved section memberships are read from the membership record ReminderKit stores on each list (read-only).
 * `SHA256SUMS` in the package covers **source only**, including `eventkit/reminders-eventkit.swift` and `eventkit/Info.plist`. That is
   deliberate, not a gap: the Reminders program is compiled on your Mac at install time, so there is no binary to checksum. Do not "fix" this by
   shipping a prebuilt binary. macOS ties the Reminders permission to the exact build, and building on the Mac from checksummed source is what
   keeps both the trust anchor and the permission intact.
+* Since 0.9.3 the same goes for the Notes program (`notes/notes-bridge.swift`, `notes/Info.plist`, `notes/notes-bridge.entitlements`):
+  it reads and writes checklist state through Notes' private framework, signed with the application-groups entitlement for
+  `group.com.apple.notes` — that entitlement, not a permission prompt, is its access to the Notes store. It is rebuilt only when
+  its source, its Info.plist, its entitlements or the compiler changes.
 * Scripting Notes is slow on very large libraries, and locked notes cannot be read.
 * Most files in a Drive with "Optimise Mac Storage" on live only in iCloud. The first read of such a file downloads it, which can take a
   while for large files; the tool then answers that it is still downloading, and a second request a minute later reads it.

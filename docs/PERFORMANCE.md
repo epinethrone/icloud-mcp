@@ -405,5 +405,6 @@ was checked against the code.
 That is roughly 27,000 more tokens of tool definitions when every area is on, read once per session. Clients that pay for
 every tool on every turn should use `TOOLS` presets (`TOOLS=essential`, `TOOLS=mail,calendar`), which cut the list to the
 tools a task needs. `LIST_BUDGET` in `tests/test_tool_surface.py` moved from 80,000 to 180,000 bytes accordingly, and to
-183,000 when reminders gained a url, tags and a location alarm, and to 191,000 when reminders gained sections and
-subtasks (five new tools, helper 0.9.2).
+183,000 when reminders gained a url, tags and a location alarm, to 188,000 when notes gained the two
+attachment tools (`notes_list_attachments`, `notes_get_attachment`), and to 196,000 when reminders gained sections and
+subtasks (five new tools, helper 0.9.6).

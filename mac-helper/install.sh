@@ -80,6 +80,34 @@ else
   echo "$STAMP" > "$DEST/bin/.build-stamp"
 fi
 
+# Notes checklists go through the private NotesShared framework: their state is not in the note body, so the scripting
+# interface can neither read nor write it. The program is built HERE from notes/, like the Reminders one, with two
+# differences: it is signed WITH notes-bridge.entitlements (the application-groups entitlement for
+# group.com.apple.notes, without which the Notes store does not resolve for it), and it needs no permission prompt —
+# the entitlement is its access. A failed build fails the install: without this program, checklist notes would fail
+# with a "bridge not found" error at run time instead of a clear message here.
+NB_ID="local.icloud-mac-helper.notes-bridge"
+NB_SRC="$HERE/notes/notes-bridge.swift"
+NB_PLIST="$HERE/notes/Info.plist"
+NB_ENT="$HERE/notes/notes-bridge.entitlements"
+NB_BIN="$DEST/bin/notes-bridge"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$NB_PLIST")" = "$NB_ID" ] || { echo "notes/Info.plist must carry the bundle id $NB_ID" >&2; exit 1; }
+NB_STAMP="$( { shasum -a 256 "$NB_SRC" "$NB_PLIST" "$NB_ENT" | cut -d' ' -f1; xcrun --sdk macosx swiftc --version 2>&1 | head -1; } | shasum -a 256 | cut -d' ' -f1)"
+if [ -x "$NB_BIN" ] && [ "$(cat "$DEST/bin/.notes-build-stamp" 2>/dev/null)" = "$NB_STAMP" ] && codesign --verify "$NB_BIN" 2>/dev/null; then
+  echo "Keeping the Notes program already built from this exact source."
+else
+  echo "Building the Notes program (checklists)..."
+  TMP_DIR="$(mktemp -d "$DEST/bin/.build.XXXXXX")"
+  if ! xcrun --sdk macosx swiftc -O "$NB_SRC" -o "$TMP_DIR/notes-bridge" -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$NB_PLIST" \
+       || ! codesign --force --sign - --identifier "$NB_ID" --entitlements "$NB_ENT" "$TMP_DIR/notes-bridge"; then
+    rm -rf "$TMP_DIR"; echo "Building the Notes program failed (see above)." >&2; exit 1
+  fi
+  chmod 755 "$TMP_DIR/notes-bridge"
+  mv -f "$TMP_DIR/notes-bridge" "$NB_BIN"
+  rm -rf "$TMP_DIR"
+  echo "$NB_STAMP" > "$DEST/bin/.notes-build-stamp"
+fi
+
 # iCloud Drive reads PDFs through a tiny PDFKit program, built here from pdftext/ the same way. It needs no permission of its own.
 PDF_SRC="$HERE/pdftext/pdf-text.swift"
 PDF_BIN="$DEST/bin/pdf-text"

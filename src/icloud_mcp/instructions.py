@@ -149,6 +149,7 @@ _TOOL_MAP: list[tuple[str, list[str]]] = [
                    "reminders_create_list / reminders_update_list / reminders_delete_list"]),
     ("Notes", ["notes_list_notes (list or search), then notes_read_note", "notes_create_note",
                "notes_append_to_note (add) / notes_update_note (rewrite)", "notes_move_note / notes_delete_note",
+               "notes_list_attachments / notes_get_attachment (a note's attached files)",
                "notes_list_folders / notes_create_folder"]),
     ("Files", ["drive_search_files (by name) / drive_search_content (inside documents)", "drive_list_folder / drive_get_info",
                "drive_read_file (to read) / drive_get_file (to attach or send)", "drive_write_file / drive_create_folder",
