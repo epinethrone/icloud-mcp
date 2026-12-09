@@ -51,6 +51,8 @@ OP_MIN_HELPER: dict[str, str] = {
     **{op: "0.5.0" for op in ("reminder_list_create", "reminder_list_update", "reminder_list_delete")},
     # 0.8.0: the list-delete preview counts every reminder in the list itself, and the delete checks that count
     **{f"reminder_list_delete.{arg}": "0.8.0" for arg in ("preview", "expected")},
+    # 0.9.10: deleting one reminder previews first and re-checks the title it showed, for the server's two-step delete
+    **{f"reminder_delete.{arg}": "0.9.10" for arg in ("preview", "expected")},
     # "op.argument": an argument an older helper would reject as unknown
     **{f"{op}.{arg}": "0.5.0" for op, args in (("reminders_list", ("completed", "completed_since", "completed_before")),
                                                ("reminder_create", ("repeat", "alerts_before", "alerts_at")),
@@ -144,7 +146,7 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
                         "location_title": ("str", False, 200), "location_radius_meters": ("int", False, 100000),
                         "location_proximity": ("str", False, 6), "clear_location": ("bool", False, 0)},
     "reminder_complete": {"id": ("str", True, 500), "completed": ("bool", False, 0)},
-    "reminder_delete": {"id": ("str", True, 500)},
+    "reminder_delete": {"id": ("str", True, 500), "preview": ("bool", False, 0), "expected": ("str", False, 500)},
     "reminder_move": {"id": ("str", True, 500), "list": ("str", False, 200), "list_id": ("str", False, 200)},
     "reminder_list_create": {"name": ("str", True, 200), "account": ("str", False, 200)},
     "reminder_list_update": {"list_id": ("str", True, 200), "name": ("str", True, 200)},

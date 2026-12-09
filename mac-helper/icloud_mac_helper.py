@@ -33,7 +33,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-VERSION = "0.9.9"
+VERSION = "0.9.10"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPS_DIR = os.path.join(HERE, "ops")
 DEFAULT_CONFIG = os.path.expanduser("~/.config/icloud-mac-helper/config.json")
@@ -89,7 +89,7 @@ OPS = {
                         "location_title": ("str", False, 200), "location_radius_meters": ("int", False, 100000),
                         "location_proximity": ("str", False, 6), "clear_location": ("bool", False, 0)},
     "reminder_complete": {"id": ("str", True, 500), "completed": ("bool", False, 0)},
-    "reminder_delete": {"id": ("str", True, 500)},
+    "reminder_delete": {"id": ("str", True, 500), "preview": ("bool", False, 0), "expected": ("str", False, 500)},
     "reminder_move": {"id": ("str", True, 500), "list": ("str", False, 200), "list_id": ("str", False, 200)},
     "reminder_list_create": {"name": ("str", True, 200), "account": ("str", False, 200)},
     "reminder_list_update": {"list_id": ("str", True, 200), "name": ("str", True, 200)},

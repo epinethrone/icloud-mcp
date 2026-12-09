@@ -1275,8 +1275,17 @@ case "reminder_delete":
     guard let id = args["id"] as? String else { fail("id is required") }
     let r = findReminder(id: id)
     let title = r.title ?? ""
-    do { try store.remove(r, commit: true) } catch { fail("could not delete: \(error.localizedDescription)") }
-    printJSON(["deleted": bareId(id), "title": title])
+    if (args["preview"] as? Bool) == true {
+        // Preview for the server's two-step delete: the reminder as it stands, nothing removed.
+        printJSON(reminderJSON(r))
+    } else {
+        // With expected (the title the preview showed), refuse if the reminder changed underneath the confirmation.
+        if let expected = args["expected"] as? String, expected != title {
+            fail("the reminder changed since the preview (it is '\(title)' now): preview it again before deleting")
+        }
+        do { try store.remove(r, commit: true) } catch { fail("could not delete: \(error.localizedDescription)") }
+        printJSON(["deleted": bareId(id), "title": title])
+    }
 
 case "reminder_move":
     // Moves the SAME reminder to another list (its id, notes, due date, priority and completion stay), so nothing is deleted and

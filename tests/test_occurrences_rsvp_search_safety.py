@@ -85,7 +85,9 @@ def test_editing_one_occurrence_leaves_the_series_alone(svc_with):
 def test_cancelling_one_occurrence_adds_an_exdate(svc_with):
     svc, obj = svc_with(series_ical())
     svc.update_event("weekly@test", occurrence_start="2030-03-18T19:00", summary="changed")
-    r = svc.delete_event("weekly@test", occurrence_start="2030-03-18T19:00")
+    preview = svc.delete_event("weekly@test", occurrence_start="2030-03-18T19:00")
+    assert preview["deleted"] is False and preview["event"]["occurrence_only"] is True
+    r = svc.delete_event("weekly@test", occurrence_start="2030-03-18T19:00", confirm_token=preview["confirm_token"])
     assert r["occurrence_only"] is True
     (master,) = vevents(obj)                                                  # the override for that date is gone too
     assert not occurs_in_series(master, datetime(2030, 3, 18, 19, 0, tzinfo=TZ))
