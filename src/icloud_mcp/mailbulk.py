@@ -240,7 +240,9 @@ def _resolve_public(hostname: str, port: int) -> list[str]:
     if not ips:
         raise ValueError("the address does not resolve")
     for raw in ips:
-        if not ipaddress.ip_address(raw).is_global:
+        # An answer carrying a zone id (fe80::1%eth0) is scoped to a local link by definition; reject it by rule
+        # rather than relying on how the parser scores it, and never let one reach a connection URL.
+        if "%" in raw or not ipaddress.ip_address(raw).is_global:
             raise ValueError("the address points into a private or local network")
     return ips
 

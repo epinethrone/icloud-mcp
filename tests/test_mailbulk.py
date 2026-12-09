@@ -266,6 +266,18 @@ def test_one_click_post_refuses_when_only_a_private_address_resolves(monkeypatch
         mailbulk._post_one_click("https://lists.example/u/1")
 
 
+def test_one_click_post_refuses_a_zoned_link_local_answer(monkeypatch):
+    import socket
+
+    import httpx
+
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda *a, **kw: [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fe80::1%eth0", 443, 0, 0))])
+    monkeypatch.setattr(httpx, "Client", lambda **kw: pytest.fail("an HTTP client was built for a link-local address"))
+    with pytest.raises(ValueError, match="private or local"):
+        mailbulk._post_one_click("https://lists.example/u/1")
+
+
 def test_junk_is_refused_and_plain_web_pages_are_only_returned(box, monkeypatch):
     svc, mb = box
     assert mailbulk.unsubscribe(svc, "Junk", 1)["unsubscribed"] is False
