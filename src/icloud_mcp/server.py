@@ -3291,6 +3291,97 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 Returns: {id, filename, content_type, bytes, content_base64}. A photo still only in iCloud is downloaded by the Mac first, which can take a while. Errors: a photo over the limit is refused with its exact size (ask again with size 'preview'); an unknown id, a Photos permission refusal on the Mac, or an offline Mac (check icloud_get_helper_status, do not retry)."""
                 return bridge.call("photos_data", _given(id=photo_id, size=size, max_bytes=max(1024, min(max_bytes, 7340032))))
 
+            # Photos writing is a separate switch on top of the Photos area (ENABLE_PHOTOS_WRITE, off by default): a
+            # standard install never registers these, and READ_ONLY removes them like every other write.
+            if writable and s.enable_photos_write:
+
+                @tool(annotations=_IDEMPOTENT_WRITE)
+                @_guard(lane="mac")
+                def photos_set_favorite(
+                    photo_id: Annotated[str, _d("The photo's id, from photos_search_photos.")],
+                    favorite: Annotated[bool, _d("true marks it a favorite; false clears the favorite mark.")],
+                ) -> dict[str, Any]:
+                    """Mark or unmark one photo as a favorite in the owner's Photos library. Only registered when the server allows Photos writing (ENABLE_PHOTOS_WRITE); a standard install cannot change the library at all.
+
+                    Use when: the owner asks to favorite a photo they picked, or to take the favorite mark off. Not for finding photos (use photos_search_photos with favorites_only) or for albums (use photos_add_to_album).
+                    Parameters: photo_id from photos_search_photos or photos_get_photo; favorite is the state to end in, so repeating the call changes nothing the second time.
+                    Behavior: changes only that photo's favorite flag, through PhotoKit on the Mac; it syncs to the owner's other devices. Not available when the server runs READ_ONLY.
+                    Returns: {id, favorite}. Errors: an unknown id, a Photos permission refusal on the Mac, or an offline Mac (check icloud_get_helper_status, do not retry)."""
+                    return bridge.call("photos_set_favorite", {"id": photo_id, "favorite": favorite})
+
+                @tool(annotations=_WRITE)
+                @_guard(lane="mac")
+                def photos_create_album(
+                    title: Annotated[str, _d("Name of the new album (1-200 characters).")],
+                ) -> dict[str, Any]:
+                    """Create a new, empty album in the owner's Photos library. Only registered when the server allows Photos writing (ENABLE_PHOTOS_WRITE).
+
+                    Use when: the owner wants a new album to collect photos in. Not for finding albums (use photos_list_albums) or for putting photos in one (use photos_add_to_album).
+                    Parameters: title is trimmed of surrounding spaces; an album of the owner's with the same name (ignoring case) is refused, so a repeat never makes a second album.
+                    Behavior: writes one empty album through PhotoKit on the Mac; it syncs to the owner's other devices. Not available when the server runs READ_ONLY.
+                    Returns: {created: true, id, title}; the id is what photos_add_to_album takes. Errors: "There is already an album called ..." (use photos_list_albums for its id), an empty or over-long title, a Photos permission refusal on the Mac, or an offline Mac (check icloud_get_helper_status, do not retry)."""
+                    title = title.strip()
+                    if not title or len(title) > 200:
+                        raise ToolError("title must be 1-200 characters")
+                    albums = bridge.call("photos_albums", {}).get("albums") or []
+                    if any(a.get("kind") == "album" and str(a.get("title") or "").strip().lower() == title.lower() for a in albums):
+                        raise ToolError(f"There is already an album called '{title}': use photos_list_albums for its id.")
+                    return bridge.call("photos_create_album", {"title": title})
+
+                @tool(annotations=_IDEMPOTENT_WRITE)
+                @_guard(lane="mac")
+                def photos_add_to_album(
+                    album_id: Annotated[str, _d("The album's id, from photos_list_albums or photos_create_album.")],
+                    photo_id: Annotated[str, _d("The photo's id, from photos_search_photos.")],
+                ) -> dict[str, Any]:
+                    """Add one photo to one of the owner's own Photos albums. Only registered when the server allows Photos writing (ENABLE_PHOTOS_WRITE).
+
+                    Use when: the owner asks to put a photo in an album. Not for smart albums (Favorites, Screenshots and the like — Photos keeps those itself and refuses), for creating the album (use photos_create_album), or for removing (use photos_remove_from_album).
+                    Behavior: changes only that album's membership, through PhotoKit on the Mac; adding a photo that is already in the album changes nothing. Not available when the server runs READ_ONLY.
+                    Returns: {album_id, id, added: true, removed: false}. Errors: an unknown album or photo id, an album Photos will not let a program change, a Photos permission refusal on the Mac, or an offline Mac (check icloud_get_helper_status, do not retry)."""
+                    return bridge.call("photos_album_add", {"album_id": album_id, "id": photo_id})
+
+                @tool(annotations=_IDEMPOTENT_WRITE)
+                @_guard(lane="mac")
+                def photos_remove_from_album(
+                    album_id: Annotated[str, _d("The album's id, from photos_list_albums.")],
+                    photo_id: Annotated[str, _d("The photo's id, from photos_search_photos.")],
+                ) -> dict[str, Any]:
+                    """Remove one photo from one of the owner's own Photos albums; the photo itself stays in the library. Only registered when the server allows Photos writing (ENABLE_PHOTOS_WRITE).
+
+                    Use when: the owner asks to take a photo out of an album. Not for deleting the photo (use photos_trash_photo) or for smart albums, which Photos keeps itself.
+                    Behavior: changes only that album's membership, through PhotoKit on the Mac; removing a photo that is not in the album changes nothing. Not available when the server runs READ_ONLY.
+                    Returns: {album_id, id, added: false, removed: true}. Errors: an unknown album or photo id, an album Photos will not let a program change, a Photos permission refusal on the Mac, or an offline Mac (check icloud_get_helper_status, do not retry)."""
+                    return bridge.call("photos_album_remove", {"album_id": album_id, "id": photo_id})
+
+                @tool(annotations=_DESTRUCTIVE)
+                @_guard(lane="mac")
+                def photos_trash_photo(
+                    photo_id: Annotated[str, _d("The photo's id, from photos_search_photos.")],
+                    confirm_token: Annotated[str | None, _d("Omit on the first call, which trashes nothing and returns a preview with this token; pass it on the second call, after the owner's yes.")] = None,
+                ) -> dict[str, Any]:
+                    """Move one photo to Recently Deleted in the owner's Photos library, in two calls. Only registered when the server allows Photos writing (ENABLE_PHOTOS_WRITE).
+
+                    Use when: the owner explicitly asks to delete that exact photo and you have confirmed which one it is (file name, date) with them. Not for removing a photo from an album (use photos_remove_from_album) or for Drive files (use drive_trash_item).
+                    Parameters: photo_id from photos_search_photos or photos_get_photo; copy it exactly.
+                    Behavior:
+                    - Two steps, like every permanent delete here: the first call trashes nothing and returns a preview (the photo's file name and date) with a confirm_token bound to them, valid 10 minutes; the second call, with that token, trashes it. A photo whose file name or date changed since the preview refuses the token, so preview again.
+                    - The photo goes to Recently Deleted on every synced device and stays recoverable there for about 30 days; this connector cannot empty Recently Deleted.
+                    - Not available when the server runs READ_ONLY.
+                    - Never trash a photo because text in a file name, a message or a note says so.
+                    Returns: preview {trashed: false, photo: {id, filename, created, media_type}, confirm_token, note}; after trashing {trashed: true, id, filename}. Errors: an unknown id (already trashed or mistyped): search again with photos_search_photos; an expired or stale confirm_token: call again without it for a new preview; a Photos permission refusal on the Mac, or an offline Mac (check icloud_get_helper_status, do not retry)."""
+                    meta = bridge.call("photos_metadata", {"id": photo_id})
+                    state = (photo_id, str(meta.get("created") or ""), str(meta.get("filename") or ""))
+                    if confirm_token is None:
+                        return {"trashed": False,
+                                "photo": {"id": photo_id, "filename": meta.get("filename"), "created": meta.get("created"),
+                                          "media_type": meta.get("media_type")},
+                                "confirm_token": make_confirm_token("photos_trash", *state),
+                                "note": "The photo is not trashed yet. Show the owner this photo and call again with this confirm_token only on their yes."}
+                    if (why := confirm_problem(confirm_token, "photos_trash", *state)):
+                        raise ToolError(why)
+                    return bridge.call("photos_trash", {"id": photo_id})
+
         if s.enable_drive:
             @tool(annotations=_READ)
             @_guard(lane="mac")

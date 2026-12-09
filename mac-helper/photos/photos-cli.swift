@@ -1,9 +1,11 @@
-// Apple Photos for icloud-mac-helper: read-only search, albums, metadata and image data, through PhotoKit. Built on the
-// Mac by install.sh (never shipped compiled) and ad-hoc signed, with an embedded Info.plist whose usage string is what
-// makes macOS show the Photos permission prompt at all (the same pattern as the Reminders program).
+// Apple Photos for icloud-mac-helper: search, albums, metadata and image data through PhotoKit, plus the write
+// operations (favorite, create album, add/remove from an album, trash) that the server only ever asks for when its
+// Photos write tools are registered — ENABLE_PHOTOS_WRITE, off by default, so a standard install never sends them.
+// Built on the Mac by install.sh (never shipped compiled) and ad-hoc signed, with an embedded Info.plist whose usage
+// string is what makes macOS show the Photos permission prompt at all (the same pattern as the Reminders program).
 //
 // Contract: `photos-cli <op> '<json args>'`. Exit 0 with one JSON value on stdout; nonzero exit with a plain-text message
-// on stderr. Read-only means read-only: this program only ever fetches. There is no create, edit or delete code path.
+// on stderr. The read operations only ever fetch; the write operations change exactly the one photo or album named.
 //
 // What PhotoKit does NOT expose on macOS, so this program refuses rather than guesses:
 // - People's names. Faces and people live in the Photos app's own data; no public PhotoKit API returns them, so a
@@ -153,6 +155,24 @@ func fetchAsset(_ id: String) -> PHAsset {
     let found = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil)
     guard found.count == 1, let asset = found.firstObject else { fail("no photo with id \(id) was found") }
     return asset
+}
+
+func fetchAlbum(_ id: String) -> PHAssetCollection {
+    let found = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil)
+    guard found.count == 1, let album = found.firstObject else { fail("no album with id \(id) was found") }
+    return album
+}
+
+/// Run one PhotoKit change and wait for it: the write operations below are the only places this program changes
+/// anything, each behind its own server-registered tool (ENABLE_PHOTOS_WRITE on the server, off by default).
+func perform(_ changes: @escaping () -> Void) {
+    var done = false, failure: Error? = nil
+    PHPhotoLibrary.shared().performChanges(changes) { ok, error in
+        if !ok { failure = error }
+        done = true
+    }
+    guard pump(60, { done }) else { fail("Photos did not finish the change within 60 seconds") }
+    if let failure = failure { fail("Photos refused the change: \(failure.localizedDescription)") }
 }
 
 // MARK: - Operations
@@ -331,6 +351,54 @@ func doData() {
                "bytes": data.count, "content_base64": data.base64EncodedString()])
 }
 
+// MARK: - Write operations (only ever invoked under the server's ENABLE_PHOTOS_WRITE, off by default)
+
+func doSetFavorite() {
+    guard let id = args["id"] as? String, !id.isEmpty else { fail("id is required") }
+    guard let favorite = args["favorite"] as? Bool else { fail("favorite is required") }
+    let asset = fetchAsset(id)
+    perform { PHAssetChangeRequest(for: asset).isFavorite = favorite }
+    printJSON(["id": asset.localIdentifier, "favorite": favorite])
+}
+
+func doCreateAlbum() {
+    guard let title = (args["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { fail("title is required") }
+    var createdId: String? = nil
+    perform {
+        let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+        createdId = request.placeholderForCreatedAssetCollection.localIdentifier
+    }
+    guard let createdId = createdId else { fail("Photos did not return the new album") }
+    printJSON(["created": true, "id": createdId, "title": title])
+}
+
+func doAlbumAdd() { albumMembership(add: true) }
+func doAlbumRemove() { albumMembership(add: false) }
+
+func albumMembership(add: Bool) {
+    guard let albumId = args["album_id"] as? String, !albumId.isEmpty else { fail("album_id is required") }
+    guard let id = args["id"] as? String, !id.isEmpty else { fail("id is required") }
+    let album = fetchAlbum(albumId)
+    let operation: PHCollectionEditOperation = add ? .addContent : .removeContent
+    guard album.canPerform(operation) else {
+        fail("the album \"\(album.localizedTitle ?? "")\" cannot be changed (only the owner's own albums can)")
+    }
+    let asset = fetchAsset(id)
+    perform {
+        guard let request = PHAssetCollectionChangeRequest(for: album) else { return }
+        if add { request.addAssets([asset] as NSArray) } else { request.removeAssets([asset] as NSArray) }
+    }
+    printJSON(["album_id": album.localIdentifier, "id": asset.localIdentifier, "added": add, "removed": !add])
+}
+
+func doTrash() {
+    guard let id = args["id"] as? String, !id.isEmpty else { fail("id is required") }
+    let asset = fetchAsset(id)
+    let name = filename(of: asset)
+    perform { PHAssetChangeRequest.deleteAssets([asset] as NSArray) }
+    printJSON(["trashed": true, "id": id, "filename": name])
+}
+
 // The person refusal is answered before the permission check: it needs no library access, and its explanation is the
 // whole answer, so it should reach the caller even on a Mac where Photos access has not been granted yet.
 if op == "photos_search", let person = args["person"] as? String, !person.isEmpty {
@@ -354,5 +422,10 @@ case "photos_search": doSearch()
 case "photos_albums": doAlbums()
 case "photos_metadata": doMetadata()
 case "photos_data": doData()
+case "photos_set_favorite": doSetFavorite()
+case "photos_create_album": doCreateAlbum()
+case "photos_album_add": doAlbumAdd()
+case "photos_album_remove": doAlbumRemove()
+case "photos_trash": doTrash()
 default: fail("unknown operation \(op)")
 }

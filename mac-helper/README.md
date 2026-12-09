@@ -1,6 +1,6 @@
 # icloud-mac-helper
 
-Lets the icloud-mcp server use **Reminders**, **Notes**, **iCloud Drive**, **Apple Maps**, your **Photos** library (read-only), your **Messages** history and **Apple Health** on your Mac. Apple only exposes those on its own devices,
+Lets the icloud-mcp server use **Reminders**, **Notes**, **iCloud Drive**, **Apple Maps**, your **Photos** library (read; writing only under the server's off-by-default `ENABLE_PHOTOS_WRITE`), your **Messages** history and **Apple Health** on your Mac. Apple only exposes those on its own devices,
 so this small helper runs on your Mac and does the work when the server asks.
 
 **How it works.** The helper connects *out* to a private HTTPS port of your server and asks "any work?". It opens no listening port.
@@ -47,7 +47,9 @@ rather than a public MapKit property, so the program reads them defensively and 
 or malformed.
 Photos (`ENABLE_PHOTOS`) are read through a small PhotoKit program (`bin/photos-cli`), also built by the installer with an
 embedded usage string and the bundle id `local.icloud-mac-helper.photos`; the first use asks for Photos access (System Settings >
-Privacy & Security > Photos). It is read-only: search, albums, metadata and image data, with no write operation anywhere.
+Privacy & Security > Photos). Reading is search, albums, metadata and image data. The program also carries the write
+operations (favourite, create album, add/remove, trash), but the server only ever sends them when its Photos write tools
+are registered (`ENABLE_PHOTOS_WRITE`, off by default), so a standard install cannot change the library.
 PhotoKit does not expose people's names or Photos keywords, so keyword search matches file names and a person search is
 refused with that explanation.
 Messages (`ENABLE_IMESSAGE`) are read from this Mac user's own `~/Library/Messages/chat.db`, read-only, by `ops/imessage.py`

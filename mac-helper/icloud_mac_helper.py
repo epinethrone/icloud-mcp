@@ -135,7 +135,8 @@ OPS = {
     "maps_travel_time": {"origin": ("str", True, 500), "destination": ("str", True, 500), "mode": ("str", False, 10),
                          "depart_at": ("iso", False, 40), "arrive_at": ("iso", False, 40), "alternatives": ("bool", False, 0)},
     "maps_search": {"query": ("str", True, 200), "near": ("str", False, 500), "limit": ("int", False, 20)},
-    # Photos (bin/photos-cli, PhotoKit; read-only: search, albums, metadata and image data from the owner's own library)
+    # Photos (bin/photos-cli, PhotoKit; search, albums, metadata and image data from the owner's own library, plus write
+    # operations the server only ever sends when its Photos write tools are registered: ENABLE_PHOTOS_WRITE, off by default)
     "photos_search": {"after": ("iso", False, 40), "before": ("iso", False, 40), "person": ("str", False, 200),
                       "place": ("str", False, 200), "keyword": ("str", False, 200), "album_id": ("str", False, 500),
                       "media_type": ("str", False, 10), "favorites_only": ("bool", False, 0), "limit": ("int", False, 200)},
@@ -143,6 +144,11 @@ OPS = {
     "photos_metadata": {"id": ("str", True, 500)},
     "photos_data": {"id": ("str", True, 500), "size": ("str", False, 10), "max_bytes": ("int", False, 7340032)},
     "photos_status": {},
+    "photos_set_favorite": {"id": ("str", True, 500), "favorite": ("bool", True, 0)},
+    "photos_create_album": {"title": ("str", True, 200)},
+    "photos_album_add": {"album_id": ("str", True, 500), "id": ("str", True, 500)},
+    "photos_album_remove": {"album_id": ("str", True, 500), "id": ("str", True, 500)},
+    "photos_trash": {"id": ("str", True, 500)},
     # iMessage (ops/imessage.py; the owner's own ~/Library/Messages/chat.db, read-only)
     "imessage_chats": {"limit": ("int", False, 1000), "since": ("iso", False, 40), "include_archived": ("bool", False, 0),
                        "exclude": ("str", False, 4000)},
@@ -180,7 +186,9 @@ MAPS_BIN = os.path.join(HERE, "bin", "maps-cli")
 MAPS_OPS = frozenset({"maps_travel_time", "maps_search"})
 # Photos: read-only search, albums, metadata and image data through PhotoKit, a small program built by install.sh like the Maps one.
 PHOTOS_BIN = os.path.join(HERE, "bin", "photos-cli")
-PHOTOS_OPS = frozenset({"photos_search", "photos_albums", "photos_metadata", "photos_data", "photos_status"})
+PHOTOS_OPS = frozenset({"photos_search", "photos_albums", "photos_metadata", "photos_data", "photos_status",
+                        "photos_set_favorite", "photos_create_album", "photos_album_add", "photos_album_remove",
+                        "photos_trash"})
 PHOTOS_GRANT = 'Photos access for "iCloud Mac Helper (Photos)" (System Settings > Privacy & Security > Photos)'
 # iMessage: the owner's own Messages history, read by a fixed script with Apple's Python, like iCloud Drive.
 IMESSAGE_SCRIPT = os.path.join(OPS_DIR, "imessage.py")

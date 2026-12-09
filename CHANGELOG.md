@@ -5,6 +5,8 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **Photos can write now — behind a switch that is off by default.** With `ENABLE_PHOTOS_WRITE=true` (on top of `ENABLE_PHOTOS`) the server registers five more tools: `photos_set_favorite`, `photos_create_album`, `photos_add_to_album`, `photos_remove_from_album` and `photos_trash_photo`. Trashing follows the two-call pattern of every permanent delete here: a preview, then a confirm token bound to the photo's file name and date; the photo lands in Recently Deleted. Without the switch nothing that changes the library is registered, and `READ_ONLY` removes the write tools like any other write. The PhotoKit program already held read-write authorization; the new operations need helper 0.9.11.
+
 - **Workouts survive the full Health export.** Importing the Health app's own export (`health.py import`) used to throw its Workout elements away; it now keeps each one — activity, start, duration, energy burned and distance — in the store on the Mac, and the new `health_list_workouts` tool lists them, filtered by date range and activity. The Shortcut's daily exports never carried workouts, so the list is empty until a full export has been imported. Mac helper 0.9.11.
 
 - **The direct-send tradeoff is now stated where the settings live.** The README security section, the settings table and .env.example say plainly that turning off send approval (mail, iMessage or calendar invites) means a prompt-injected agent can send in a single call with no human check (injection = send), and that safety screening is advisory only: it warns, it never blocks.

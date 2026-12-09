@@ -9,7 +9,7 @@
 Mail, Calendar, Contacts, Reminders, Notes, iCloud Drive, Maps, Messages, Health and Photos.<br>
 For Claude, Codex, ChatGPT or any MCP client. It asks before anything leaves.
 
-<sub>127 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
+<sub>132 TOOLS &nbsp;·&nbsp; ONE CONNECTOR &nbsp;·&nbsp; RUNS ON YOUR OWN MACHINE</sub>
 
 <br>
 
@@ -59,7 +59,7 @@ Plus a health check that tests every service in one call.
 </tr>
 <tr>
 <td width="33%" valign="top"><img src="assets/icons/shortcuts.svg" alt="" width="46"><br><b>Shortcuts</b> · 2 tools<br>Run only the shortcuts you allow, listed twice.<br><sub>WITH THE MAC HELPER</sub></td>
-<td width="33%" valign="top"><img src="assets/icons/photos.svg" alt="" width="46"><br><b>Photos</b> · 4 tools<br>Search by date, place or file name. Read-only, off until you turn it on — keywords match file names, not people's names.<br><sub>WITH THE MAC HELPER</sub></td>
+<td width="33%" valign="top"><img src="assets/icons/photos.svg" alt="" width="46"><br><b>Photos</b> · 4 tools<br>Search by date, place or file name — keywords match file names, not people's names. Writing (favourite, albums, trash) is five more tools behind their own switch, off by default.<br><sub>WITH THE MAC HELPER</sub></td>
 <td width="33%"></td>
 </tr>
 </table>
@@ -352,7 +352,7 @@ Most clients can also ask you before a tool runs (in Claude, "ask before use" pe
 
 ## Tools
 
-**127 tools** at most. 50 for Mail, Calendar, Contacts, the clock and the health check, 74 more with the optional Mac helper (Photos among them), and 2 for Shortcuts you allowlist. Turning on iMessage sending adds one more. Open a section for the details.
+**132 tools** at most. 50 for Mail, Calendar, Contacts, the clock and the health check, 79 more with the optional Mac helper (Photos among them; five of those are the Photos write tools, registered only under `ENABLE_PHOTOS_WRITE`), and 2 for Shortcuts you allowlist. Turning on iMessage sending adds one more. Open a section for the details.
 
 Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). Eleven tools were renamed in 0.7.0 and 36 in 0.12.0 (a verb with no noun, such as `mail_send`) to follow that pattern; `TOOLS` still accepts the old names and logs the new one.
 
@@ -474,12 +474,13 @@ Every name is `area_verb_noun` (`mail_send_message`, `calendar_create_event`). E
 </details>
 
 <details>
-<summary><b>Photos</b> &nbsp;·&nbsp; 4 tools, with the Mac helper, read-only</summary>
+<summary><b>Photos</b> &nbsp;·&nbsp; 4 tools, with the Mac helper — plus 5 write tools, off by default</summary>
 
 `photos_search_photos`, `photos_list_albums`, `photos_get_photo`, `photos_get_photo_data`
+and, only with `ENABLE_PHOTOS_WRITE=true`: `photos_set_favorite`, `photos_create_album`, `photos_add_to_album`, `photos_remove_from_album`, `photos_trash_photo`
 
 - Search the library by date range, place (matched against each photo's recorded location, reverse-geocoded on the Mac), file name, favorites or media type, newest first; list albums (your own, the smart albums Photos keeps, and folders) with their counts; read one photo's metadata (date, place, dimensions, file type and size, albums); and fetch one photo's image data base64-encoded, as the original file (up to 7 MiB) or a `preview` JPEG rendition at most 1024 px on its long side.
-- Read-only means read-only: the Photos program only ever fetches. There is no create, edit or delete operation for Photos anywhere in the helper or the server.
+- Reading never changes anything. Writing exists, but behind its own switch and off by default: `ENABLE_PHOTOS_WRITE=true` adds the five write tools above — favourite a photo, create an album, add or remove a photo, and trash one. Trashing follows the two-call pattern of every permanent delete here (a preview, then a confirm token bound to it), and the photo lands in Recently Deleted, where Photos keeps it for about 30 days. Without the switch, no Photos write operation is registered anywhere.
 - Two honest limits, stated rather than papered over: PhotoKit on macOS does not expose people's names or the keywords typed in the Photos app to any program, so `photos_search_photos` matches `keyword` against file names, and a `person` search is refused with that explanation instead of returning wrong results.
 - Runs through PhotoKit on the Mac (`bin/photos-cli`, built by the installer with an embedded usage string; the ad-hoc signature carries the bundle id `local.icloud-mac-helper.photos`). The first use asks for Photos access; grant it in System Settings > Privacy & Security > Photos. A limited grant works too: the tools then see only the photos the owner picked. Turn it on with `ENABLE_PHOTOS=true`.
 
@@ -599,7 +600,8 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `CARDDAV_URL`, `CARDDAV_USERNAME` | `https://contacts.icloud.com`, username | CardDAV |
 | `DEFAULT_TIMEZONE`, `DEFAULT_CALENDAR` | `UTC`, auto | Timezone for times without an offset (an IANA name such as `Europe/Amsterdam`); calendar for new events (else "Calendar" or "Home", else the first) |
 | `ENABLE_MAIL`, `ENABLE_CALENDAR`, `ENABLE_CONTACTS` | true | Switch whole areas off |
-| `ENABLE_REMINDERS`, `ENABLE_NOTES`, `ENABLE_DRIVE`, `ENABLE_MAPS`, `ENABLE_PHOTOS` | false | Areas that go through the Mac helper (need `BRIDGE_TOKEN`); Maps is Apple Maps travel times and place search; Photos is the Photos library, read-only |
+| `ENABLE_REMINDERS`, `ENABLE_NOTES`, `ENABLE_DRIVE`, `ENABLE_MAPS`, `ENABLE_PHOTOS` | false | Areas that go through the Mac helper (need `BRIDGE_TOKEN`); Maps is Apple Maps travel times and place search; Photos is the Photos library |
+| `ENABLE_PHOTOS_WRITE` | false | The Photos write tools (favourite, albums, trash) on top of `ENABLE_PHOTOS`; off unless you ask for them |
 | `ENABLE_IMESSAGE` | false | Read and search your own iMessage and SMS history through the Mac helper |
 | `ENABLE_HEALTH` | false | Daily Apple Health figures from your iPhone's exports, through the Mac helper |
 | `IMESSAGE_HIDDEN_CHATS`, `IMESSAGE_VISIBLE_CHATS` | empty | Chats never shown to the agent; or, when set, the only ones shown |
