@@ -67,6 +67,9 @@ OP_MIN_HELPER: dict[str, str] = {
     "note_attachments": "0.9.4", "note_attachment_data": "0.9.4", "note_attachment_add": "0.9.4",
     # 0.9.9: read-only Photos through the helper's PhotoKit program
     "photos_search": "0.9.9", "photos_albums": "0.9.9", "photos_metadata": "0.9.9", "photos_data": "0.9.9", "photos_status": "0.9.9",
+    # 0.9.11: the Photos write operations (the server registers its Photos write tools only under ENABLE_PHOTOS_WRITE)
+    **{op: "0.9.11" for op in ("photos_set_favorite", "photos_create_album", "photos_album_add", "photos_album_remove",
+                               "photos_trash")},
     # 0.9.6: a note's pin state and tags, notes by tag, and smart folders, through the notes bridge;
     # section edits ride on note_update's new arguments
     **{op: "0.9.6" for op in ("note_meta", "note_set_pinned", "note_tag_add", "note_tag_remove",
@@ -194,7 +197,8 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
     "maps_travel_time": {"origin": ("str", True, 500), "destination": ("str", True, 500), "mode": ("str", False, 10),
                          "depart_at": ("iso", False, 40), "arrive_at": ("iso", False, 40), "alternatives": ("bool", False, 0)},
     "maps_search": {"query": ("str", True, 200), "near": ("str", False, 500), "limit": ("int", False, 20)},
-    # Photos (bin/photos-cli, PhotoKit; read-only: search, albums, metadata and image data from the owner's own library)
+    # Photos (bin/photos-cli, PhotoKit; search, albums, metadata and image data from the owner's own library, plus write
+    # operations the server only ever sends when its Photos write tools are registered: ENABLE_PHOTOS_WRITE, off by default)
     "photos_search": {"after": ("iso", False, 40), "before": ("iso", False, 40), "person": ("str", False, 200),
                       "place": ("str", False, 200), "keyword": ("str", False, 200), "album_id": ("str", False, 500),
                       "media_type": ("str", False, 10), "favorites_only": ("bool", False, 0), "limit": ("int", False, 200)},
@@ -202,6 +206,11 @@ OPS: dict[str, dict[str, tuple[str, bool, int]]] = {
     "photos_metadata": {"id": ("str", True, 500)},
     "photos_data": {"id": ("str", True, 500), "size": ("str", False, 10), "max_bytes": ("int", False, 7340032)},
     "photos_status": {},
+    "photos_set_favorite": {"id": ("str", True, 500), "favorite": ("bool", True, 0)},
+    "photos_create_album": {"title": ("str", True, 200)},
+    "photos_album_add": {"album_id": ("str", True, 500), "id": ("str", True, 500)},
+    "photos_album_remove": {"album_id": ("str", True, 500), "id": ("str", True, 500)},
+    "photos_trash": {"id": ("str", True, 500)},
     # iMessage (ops/imessage.py; the owner's own ~/Library/Messages/chat.db, read-only)
     "imessage_chats": {"limit": ("int", False, 1000), "since": ("iso", False, 40), "include_archived": ("bool", False, 0),
                        "exclude": ("str", False, 4000)},

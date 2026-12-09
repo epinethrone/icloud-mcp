@@ -187,6 +187,8 @@ GROUPS: list[Group] = [
         Spec("ENABLE_DRIVE", "iCloud Drive", default="false", loosens=_to_true, section="Areas"),
         Spec("ENABLE_MAPS", "Maps", default="false", loosens=_to_true, section="Areas"),
         Spec("ENABLE_PHOTOS", "Photos (read-only)", default="false", loosens=_to_true, section="Areas"),
+        Spec("ENABLE_PHOTOS_WRITE", "Photos writing", default="false",
+             help="Favourite photos, create albums, add and remove photos, trash a photo (which asks first). Needs Photos on.", loosens=_to_true, section="Areas"),
         Spec("ENABLE_IMESSAGE", "Read Messages", default="false", loosens=_to_true, section="Areas"),
         Spec("ENABLE_HEALTH", "Health", default="false", loosens=_to_true, section="Areas"),
         Spec("IMESSAGE_ALLOW_SEND", "Agents may send iMessages", default="false", loosens=_to_true, section="Messages"),

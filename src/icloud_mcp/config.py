@@ -32,7 +32,7 @@ ALLOW_SEND SEND_REQUIRES_APPROVAL SEND_ALLOWLIST MAX_RECIPIENTS SAVE_SENT_COPY A
 MAX_BODY_CHARS MAX_ATTACHMENT_BYTES OUTBOX_TTL_SECONDS OUTBOX_MAX
 DEFAULT_TIMEZONE DEFAULT_CALENDAR ALLOW_CALENDAR_INVITES INVITE_ALLOWLIST MAX_ATTENDEES OWNER_ADDRESSES
 CONTACTS_ALLOW_EMAIL_CHANGES
-ENABLE_REMINDERS ENABLE_NOTES ENABLE_DRIVE ENABLE_MAPS ENABLE_PHOTOS ENABLE_IMESSAGE ENABLE_HEALTH IMESSAGE_HIDDEN_CHATS IMESSAGE_VISIBLE_CHATS
+ENABLE_REMINDERS ENABLE_NOTES ENABLE_DRIVE ENABLE_MAPS ENABLE_PHOTOS ENABLE_PHOTOS_WRITE ENABLE_IMESSAGE ENABLE_HEALTH IMESSAGE_HIDDEN_CHATS IMESSAGE_VISIBLE_CHATS
 IMESSAGE_MAX_AGE_DAYS IMESSAGE_HIDE_SHORT_CODES IMESSAGE_NEVER_SEND IMESSAGE_ALLOW_SEND IMESSAGE_SEND_REQUIRES_APPROVAL
 IMESSAGE_SEND_ALLOWLIST SHORTCUTS_ALLOW BRIDGE_JOB_TIMEOUT_SECONDS
 READ_ONLY
@@ -202,6 +202,7 @@ class Settings:
     caldav_auth: str = "auto"    # CALDAV_AUTH: 'basic' = Basic up front (https or loopback only); 'auto' = so for iCloud and loopback
     enable_maps: bool = False     # ENABLE_MAPS: Apple Maps travel times and place search via the Mac helper (needs BRIDGE_TOKEN)
     enable_photos: bool = False   # ENABLE_PHOTOS: read-only Photos search, albums, metadata and image data via the Mac helper (needs BRIDGE_TOKEN)
+    enable_photos_write: bool = False   # ENABLE_PHOTOS_WRITE: Photos write tools (favorite, albums, trash) on top of ENABLE_PHOTOS; off unless asked for
     enable_imessage: bool = False  # ENABLE_IMESSAGE: read and search the owner's own iMessage history via the Mac helper
     enable_health: bool = False    # ENABLE_HEALTH: daily Apple Health figures from the owner's iPhone exports, via the Mac helper
     imessage_hidden_chats: tuple[str, ...] = ()    # IMESSAGE_HIDDEN_CHATS: chat ids (handles) never listed, read or searched
@@ -320,6 +321,7 @@ class Settings:
             caldav_auth=_str("CALDAV_AUTH", "auto").lower(),
             enable_maps=_bool("ENABLE_MAPS", False),
             enable_photos=_bool("ENABLE_PHOTOS", False),
+            enable_photos_write=_bool("ENABLE_PHOTOS_WRITE", False),
             enable_imessage=_bool("ENABLE_IMESSAGE", False),
             enable_health=_bool("ENABLE_HEALTH", False),
             imessage_hidden_chats=tuple(_norm_handle(x) for x in _list("IMESSAGE_HIDDEN_CHATS") if x.strip()),
@@ -394,6 +396,8 @@ class Settings:
             raise SystemExit(f"{', '.join(stale)} still has the placeholder value from .env.example. Set your own value.")
 
     def _validate_bridge_and_areas(self) -> None:
+        if self.enable_photos_write and not self.enable_photos:
+            raise SystemExit("ENABLE_PHOTOS_WRITE needs ENABLE_PHOTOS: the Photos write tools build on the Photos area.")
         if self.bridge_enabled:
             if len(self.bridge_token) < 32 or "change-me" in self.bridge_token.lower():
                 raise SystemExit("ENABLE_REMINDERS / ENABLE_NOTES / ENABLE_DRIVE / ENABLE_MAPS / ENABLE_PHOTOS / ENABLE_IMESSAGE / ENABLE_HEALTH / SHORTCUTS_ALLOW need BRIDGE_TOKEN: a random secret of at least 32 characters "
