@@ -1,6 +1,6 @@
 [project]
 name = "icloud-mcp-server"
-version = "0.13.0"
+version = "0.14.0"
 description = "MCP server for iCloud Mail, Calendar, Contacts, Reminders, Notes, iCloud Drive, Maps, Messages, Health and Photos. Self-hosted or local, approval-first."
 readme = "README.md"
 requires-python = ">=3.11"
