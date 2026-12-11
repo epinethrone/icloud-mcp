@@ -60,6 +60,10 @@ _MAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PLACEHOLDER_LOCALS = {"you", "me", "test", "user", "someone", "name", "your", "a", "x", "noreply"}
 _PLACEHOLDER_DOMAINS = ("example.org", "example.com", "example.net", "b.com")
 _PLACEHOLDER_SUFFIXES = (".example", ".test", ".invalid", ".localhost")
+# Public role addresses that are not anyone's personal data. GitHub's own support address is the one
+# Dependabot puts in the Signed-off-by line of every commit it makes, so without this the gate fails
+# every Dependabot pull request on a mail address that is not private.
+_ALLOWED_MAILS = {"support@github.com"}
 
 # Fake canaries, always active. Spelled in pieces so this source file does not contain them contiguously.
 CANARY_NAME = "Canary" + " " + "Privacytest"
@@ -109,6 +113,8 @@ def git_bytes(*args: str) -> bytes:
 def _mail_problems(where: str, n: int, line: str) -> list[str]:
     found = []
     for m in _MAIL.finditer(line):
+        if m.group(0).lower() in _ALLOWED_MAILS:
+            continue
         local, _, domain = m.group(0).partition("@")
         domain = domain.lower()
         labels = domain.split(".")
