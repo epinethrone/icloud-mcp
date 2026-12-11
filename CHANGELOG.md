@@ -3,7 +3,7 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
-## Unreleased
+## 0.14.0
 
 - **Calendar speaks .ics both ways.** `calendar_export_events` writes one or all calendars in a date range to a single iCalendar document, the events as stored (a series stays a series, with its rule and exceptions). `calendar_import_events` brings an .ics file in the way this repo handles anything that cannot be undone: the first call only previews — every event, which are already on the target calendar under the same uid (skipped, so a second import of the same file adds nothing), and how many guests each event would lose — and the import happens on a second, confirming call. Guests and the organizer are never carried over, so importing never sends an invitation.
 
