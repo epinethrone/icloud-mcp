@@ -3,6 +3,10 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
+## 0.14.1
+
+- **The server.json description fits the MCP Registry again.** The 0.14.0 description named every area and ran to 130 characters, over the registry's 100-character limit, so the registry refused the 0.14.0 publish and kept 0.13.0 as its latest. The description now names the same areas within the limit. Nothing else changes: 0.14.1 is 0.14.0 with this fix.
+
 ## 0.14.0
 
 - **Calendar speaks .ics both ways.** `calendar_export_events` writes one or all calendars in a date range to a single iCalendar document, the events as stored (a series stays a series, with its rule and exceptions). `calendar_import_events` brings an .ics file in the way this repo handles anything that cannot be undone: the first call only previews — every event, which are already on the target calendar under the same uid (skipped, so a second import of the same file adds nothing), and how many guests each event would lose — and the import happens on a second, confirming call. Guests and the organizer are never carried over, so importing never sends an invitation.
