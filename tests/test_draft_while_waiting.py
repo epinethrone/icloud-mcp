@@ -411,12 +411,12 @@ async def test_the_open_page_and_the_activity_log_notice(web, monkeypatch, clock
 # ------------------------------------------------------------------ sent from a mail app that leaves the draft behind
 def sent_from_app(mail, *, subject="Hello", to="Bob <BOB@example.org>", body="First text", mid="<0A1B2C3D-4E5F@example.com>", after=30):
     """What a mail app files in Sent: its own Message-ID, a name in To, its own line breaks. The draft stays where it is."""
-    raw = f"From: Me <me@icloud.com>\r\nTo: {to}\r\nSubject: {subject}\r\nMessage-ID: {mid}\r\n\r\n{body}\r\n".encode()
+    raw = f"From: Me <me@icloud.com>\r\nTo: {to}\r\nSubject: {subject}\r\nMessage-ID: {mid}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n".encode()
     uid = mail.fake.add("Sent Messages", raw, (b"\\Seen",))
     mail.fake.dates[("Sent Messages", uid)] = datetime.datetime.fromtimestamp(mail.outbox.pending()[0].created_at + after)
 
 
-@pytest.mark.parametrize("body", ["First text", "First\r\ntext\r\n\r\nSent from my phone", "> First text"])
+@pytest.mark.parametrize("body", ["First text", "First\r\ntext\r\n\r\nSent from my phone", "> First text", "\ufeffFirst\u200b text"])
 def test_sent_from_mail_with_the_draft_left_behind_leaves_the_list_at_once(mail, clock, body):
     queue(mail)
     sent_from_app(mail, body=body)

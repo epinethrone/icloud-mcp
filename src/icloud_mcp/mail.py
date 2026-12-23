@@ -110,8 +110,8 @@ def _subject_and_people(msg: EmailMessage) -> tuple[str, frozenset[str]]:
 
 def _carries_text(sent: EmailMessage, queued: EmailMessage) -> bool:
     """Whether a sent message says what the queued one says, with at most something after it (a signature). Mail apps wrap and
-    quote lines their own way, so spaces and quote marks do not count."""
-    theirs, ours = (re.sub(r"[\s>]+", "", extract_bodies(m)[0] or "") for m in (sent, queued))
+    quote lines their own way, and some add a zero-width space or a byte order mark, so none of those count."""
+    theirs, ours = (re.sub(r"[\s>\u200b\ufeff]+", "", extract_bodies(m)[0] or "") for m in (sent, queued))
     return theirs.startswith(ours) if ours else not theirs
 
 
