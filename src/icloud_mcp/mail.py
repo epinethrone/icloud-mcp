@@ -479,12 +479,11 @@ def build_reply(
         rcpt_to = orig_to  # replying to a message I sent: continue to the same people (one I sent to myself: back to its sender)
     else:
         rcpt_to = reply_to
-    rcpt_cc: list[tuple[str, str]] = []
     if reply_all:
         rcpt_to = _dedupe(rcpt_to + others)
-        rcpt_cc = _dedupe(orig_cc, exclude=mine | {a.lower() for _, a in rcpt_to})
-    rcpt_cc = _dedupe(rcpt_cc + (cc or []), exclude={me} | {a.lower() for _, a in rcpt_to})
     rcpt_to = _dedupe(rcpt_to, exclude={me} if to else mine) or rcpt_to
+    rcpt_cc = _dedupe(orig_cc, exclude=mine | {a.lower() for _, a in rcpt_to}) if reply_all else []
+    rcpt_cc = _dedupe(rcpt_cc + (cc or []), exclude={me} | {a.lower() for _, a in rcpt_to})
     if not rcpt_to:
         raise MailError("Could not determine a recipient for the reply; pass 'to' explicitly.")
 

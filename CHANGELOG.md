@@ -7,7 +7,8 @@ Update the Mac helper before the server whenever its version changes.
 
 - **A reply to all no longer goes to your own other addresses.** Replies left out only the From address. They now leave out every
   address that is yours: the Apple ID, the mail logins and `OWNER_ADDRESSES`. `name@icloud.com`, `name@me.com` and `name@mac.com`
-  count as one person, also for invitations, and `mail_find_correspondent` no longer lists you under another address.
+  count as one person, also for invitations, and `mail_find_correspondent` no longer lists you under another address. One you name
+  in `cc` yourself is kept.
 
 - **Replies can come from the address that received the message.** With `SENDER_ADDRESSES` (off when empty) you list the iCloud
   aliases and custom-domain addresses you send from. A reply then comes from the one the other person wrote to, and

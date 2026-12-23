@@ -59,6 +59,14 @@ def test_a_reply_comes_from_the_address_that_received_the_message(mail, headers,
     assert msg["From"] == f"Sam <{expected}>" and msg["Message-ID"].endswith("@" + expected.split("@")[1] + ">")
 
 
+@pytest.mark.parametrize("reply_all", [True, False])
+def test_a_copy_to_another_own_address_is_kept_when_asked_for(mail, reply_all):
+    mail.raw = original(From=f"Sam <{DEFAULT}>", To=f"alice@example.org, {OTHER}")          # the owner's own message, continued
+    r = mail.reply("INBOX", 7, "One more thing", reply_all=reply_all, cc=[OTHER])
+    assert sorted(r["recipients"]) == ["alice@example.org", OTHER] and queued(mail, r)["Cc"] == OTHER
+    assert mail.reply("INBOX", 7, "And another", reply_all=reply_all)["recipients"] == ["alice@example.org"]
+
+
 def test_reply_all_never_writes_to_the_owners_other_addresses(mail):
     mail.raw = original(To=f"{OTHER}, bob@example.org, {THIRD}", Cc=f"{DEFAULT}, carol@example.org")
     r = mail.reply("INBOX", 7, "Yes", reply_all=True)
