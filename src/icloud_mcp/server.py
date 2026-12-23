@@ -1202,7 +1202,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - The new version is saved before the old one goes to Trash, so a failure never loses the draft.
                 - The old uid is dead afterwards: use the returned uid.
                 - Reply threading headers are kept.
-                - No recipient checks or approval apply, unless it is the Drafts copy of a waiting message: the new version then waits instead.
+                - No recipient checks or approval apply, unless the draft waits for approval: the new version then waits instead.
                 - Each call makes another version.
                 Returns: {status: draft_updated, folder, old_uid, old_draft, message_id, subject, to, cc, uid, uidvalidity}; when the server reports no new uid, a hint to find it with mail_search_messages replaces uid.
                 Errors:

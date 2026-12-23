@@ -602,3 +602,16 @@ def test_nothing_is_moved_into_sent_while_a_message_with_a_draft_waits(mail):
     assert mail.move("Drafts", [other], "Archive", uidvalidity=7)["moved"] == [other]       # any other move is as before
     mail.discard(r["outbox_id"])
     assert mail.move("INBOX", [uid], "Sent", uidvalidity=7)["to"] == "Sent Messages"
+
+
+def test_updating_a_draft_queued_by_mail_send_draft_replaces_it_too(env):  # noqa: F811
+    svc, imap, sent = env
+    svc.s = dataclasses.replace(svc.s, require_approval=True)
+    uid = imap.add("Drafts", draft_bytes(), (b"\\Draft",))
+    first = svc.send_draft(uid, uidvalidity=7)
+    second = svc.update_draft(uid, uidvalidity=7, body="Second text")
+    assert second["status"] == "queued_for_owner_approval" and second["replaced_outbox_id"] == first["outbox_id"]
+    assert svc.send_draft(second["draft"]["uid"], uidvalidity=7)["outbox_id"] == second["outbox_id"]      # asked again: still one
+    out = svc.release(second["outbox_id"])
+    assert out["draft_moved_to_trash"] is True and len(sent) == 1 and "Second text" in sent[0][0].get_body().get_content()
+    assert imap.folders["Drafts"] == [] and svc.outbox.pending() == []

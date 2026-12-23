@@ -2555,8 +2555,8 @@ class MailService:
                      subject: str | None = None, body: str | None = None, body_html: str | None = None,
                      attachments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Change a saved draft. Fields left out keep their current value. The new draft is saved first and only then does the
-        old one go to Trash, so a failure never loses it. The Drafts copy of a waiting message (DRAFT_WHILE_WAITING) stays one:
-        the new version waits in place of the old, which can no longer be approved."""
+        old one go to Trash, so a failure never loses it. The draft of a waiting message stays one: the new version waits in place
+        of the old, which can no longer be approved."""
         with self.imap() as c:
             folder, old, uv = self._load_draft(c, folder, uid, uidvalidity)
             keep = lambda h: parse_addrs(old.get_all(h, []))        # noqa: E731
@@ -2578,15 +2578,16 @@ class MailService:
                 in_reply_to=str(old["In-Reply-To"]) if old["In-Reply-To"] else None,
                 references=str(old["References"]) if old["References"] else None,
             )
-            waiting = next((q for q in self.outbox.unsettled() if (d := q.draft)
+            waiting = next((q for q in self.outbox.unsettled() if (d := self._draft_of(q))
                             and (d["folder"], d.get("uidvalidity"), d["uid"]) == (folder, uv, uid)), None)
             if waiting is not None and self.outbox.is_sending(waiting.id):
                 raise MailError(JUST_DECIDED)
             if waiting is not None:                 # refused or failed, the old version simply stays waiting with its draft
-                result = self._queue_with_draft(c, new, self._check_recipients(new), waiting.followup, replaces=waiting.id)
-                result.update(old_uid=uid, old_draft="moved to Trash", replaced_outbox_id=waiting.id)
+                followup = waiting.followup if waiting.draft else None      # else it only named the draft, as the new entry does itself
+                result = self._queue_with_draft(c, new, self._check_recipients(new), followup, replaces=waiting.id)
+                result.update(result["draft"], old_uid=uid, old_draft="moved to Trash", replaced_outbox_id=waiting.id)
                 try:
-                    self._trash_draft(c, waiting.draft)
+                    self._trash_draft(c, self._draft_of(waiting))
                 except Exception as e:  # noqa: BLE001 - it is off the queue; a leftover draft sends nothing
                     result["old_draft"] = f"could not be moved to Trash: {e}"
                 return result

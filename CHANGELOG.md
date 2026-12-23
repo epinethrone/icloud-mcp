@@ -21,7 +21,8 @@ Update the Mac helper before the server whenever its version changes.
 - **Both also notice a message you sent from a mail app that left the draft behind**: the server looks in Sent for the same subject,
   people and text. The same subject and people with another text is a warning that needs a tick before it is sent.
 - **An agent cannot cancel a waiting message through its draft.** Moving or deleting that draft is refused, and so is moving
-  mail into Sent while a message with a draft waits.
+  mail into Sent while a message with a draft waits. `mail_update_draft` on a draft queued with `mail_send_draft` now replaces
+  the waiting message; the old text used to stay in the queue.
 
 ## 0.14.1
 

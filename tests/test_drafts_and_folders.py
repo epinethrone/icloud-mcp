@@ -179,7 +179,7 @@ def test_sending_the_same_draft_twice_for_approval_queues_it_once(env):
     assert 0 < again["expires_in_seconds"] <= first["expires_in_seconds"]
     changed = svc.update_draft(uid, uidvalidity=7, subject="Lunch on Friday")["uid"]  # a changed draft is a new message
     other = svc.send_draft(changed, uidvalidity=7)
-    assert other["outbox_id"] != first["outbox_id"] and len(svc.outbox.pending()) == 2
+    assert other["outbox_id"] != first["outbox_id"] and [q.id for q in svc.outbox.pending()] == [other["outbox_id"]]     # in the first one's place
 
 
 def test_a_draft_with_its_own_message_id_is_also_reported_as_already_queued(env):
