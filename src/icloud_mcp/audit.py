@@ -90,12 +90,16 @@ class AuditLog:
         except Exception as e:  # noqa: BLE001  -- logging must never break the action it records
             log.warning("Could not write the activity log: %s", type(e).__name__)
 
+    def _lines(self) -> list[str]:
+        # not splitlines(): that also splits at U+2028, U+2029 and U+0085, which JSON may carry as they are inside a text
+        return [x for x in self.path.read_text(encoding="utf-8").split("\n") if x.strip()]
+
     def _prune(self) -> None:
         """Drop entries older than keep_days. The first kept entry still names the hash of the one before it; verify() starts there."""
         self._pruned_at = time.time()
         cutoff = time.time() - self.keep_days * 86400
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            lines = self._lines()
         except OSError:
             return
         keep = []
@@ -116,7 +120,7 @@ class AuditLog:
     def entries(self, limit: int = 200, kinds: tuple[str, ...] = ()) -> list[dict[str, Any]]:
         """The newest entries first. kinds filters by action prefix ('approval.', 'signin.')."""
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            lines = self._lines()
         except OSError:
             return []
         out = []
@@ -135,7 +139,7 @@ class AuditLog:
     def verify(self) -> dict[str, Any]:
         """Walk the chain. ok=False names the first line that does not match: changed, removed or inserted after writing."""
         try:
-            lines = [x for x in self.path.read_text(encoding="utf-8").splitlines() if x.strip()]
+            lines = self._lines()
         except OSError:
             return {"ok": True, "entries": 0, "since": None}
         prev, since = None, None

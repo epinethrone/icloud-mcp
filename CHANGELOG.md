@@ -3,6 +3,11 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
+## Unreleased
+
+- **A line separator in a name or subject no longer breaks the activity log.** A text with U+2028, U+2029 or U+0085 in it split its
+  line in two when the log was read: the entry was missing on the Activity page, which said the log had been changed.
+
 ## 0.14.1
 
 - **The server.json description fits the MCP Registry again.** The 0.14.0 description named every area and ran to 130 characters, over the registry's 100-character limit, so the registry refused the 0.14.0 publish and kept 0.13.0 as its latest. The description now names the same areas within the limit. Nothing else changes: 0.14.1 is 0.14.0 with this fix.

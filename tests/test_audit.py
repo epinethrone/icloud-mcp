@@ -35,6 +35,17 @@ def test_a_changed_or_removed_line_breaks_the_chain(tmp_path):
     assert a.verify()["ok"] is False
 
 
+def test_a_line_separator_in_a_text_does_not_look_like_a_changed_line(tmp_path):
+    a = AuditLog(str(tmp_path), keep_days=1)
+    summary = "Moved item “one\u2028two\u2029three\u0085four”"
+    a.record("tool.drive", actor="Claude", summary=summary)
+    a.record("tool.mail", actor="Claude", summary="Moved messages (1) to Archive")
+    assert a.verify()["ok"] is True and a.verify()["entries"] == 2
+    assert [e["summary"] for e in a.entries()] == ["Moved messages (1) to Archive", summary]
+    a._prune()
+    assert a.verify()["entries"] == 2
+
+
 def test_old_entries_are_pruned_and_the_rest_still_verifies(tmp_path, monkeypatch):
     a = AuditLog(str(tmp_path), keep_days=1)
     real = time.time
