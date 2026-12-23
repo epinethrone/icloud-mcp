@@ -432,6 +432,8 @@ def bulk_action(mail: MailService, folder: str, action: str, *, destination: str
         # Only messages with a Message-ID are handled: that is how an undo finds them again, so everything done can be undone.
         ids = _message_ids(c, picked)
         uids = [u for u in picked if u in ids]
+        if dst:
+            mail.refuse_waiting_drafts(c, src, uids, dst)
         token = _token(src, uv, action, dst or "", uids)
         preview = {"folder": src, "action": action, **({"destination": dst} if dst else {}), "total_matches": len(matched),
                    "would_handle": len(uids),
@@ -483,6 +485,8 @@ def bulk_undo(mail: MailService, action_id: str) -> dict[str, Any]:
                     for u in e.get("dst_uids") or [] if type(u) is int and u > 0]
         verified = {u: mid for u, mid in _message_ids(c, recorded).items() if mid in wanted} if recorded else {}
         found = sorted(set(verified) | set(_search_ids(c, wanted - set(verified.values()))))
+        if entry["action"] != "mark_read":
+            mail.refuse_waiting_drafts(c, where, found, entry["folder"])
         for chunk in uid_chunks(found):
             if entry["action"] == "mark_read":
                 c.remove_flags(uid_set(chunk), ["\\Seen"], silent=True)

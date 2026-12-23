@@ -1901,13 +1901,17 @@ class MailService:
             raise DraftGone("Its draft was sent, changed or deleted in Mail since this was queued, so this copy was cancelled and "
                             "can never go out as well. If you still want to send it, look in Drafts and Sent first.")
 
+    def _sent_folder(self, c: IMAPClient) -> str | None:
+        try:
+            return self.resolve_folder(c, "sent")
+        except MailError:
+            return None                             # not every mailbox has one
+
     def _sent_from_mail(self, c: IMAPClient, waiting: list[QueuedMessage]) -> dict[str, str]:
         """Which waiting messages the owner already sent from a mail app, by what is in Sent since they were queued: 'same' (the
         same subject, people and text, or text added after it) or 'similar' (the same subject and people, another text)."""
-        try:
-            folder = self.resolve_folder(c, "sent")
-        except MailError:
-            return {}                               # a mailbox without a Sent folder: nothing to compare with
+        if (folder := self._sent_folder(c)) is None:
+            return {}                               # nothing to compare with
         self._select(c, folder)
         oldest = datetime.fromtimestamp(min(q.created_at for q in waiting))
         uids = sorted(c.search(["SINCE", (oldest - timedelta(days=1)).date()]))[-SENT_LOOK_BACK:]
@@ -1963,6 +1967,18 @@ class MailService:
             pass
         except Exception as e:  # noqa: BLE001 - a leftover draft sends nothing
             log.warning("The draft of a message sent from Mail could not be moved to Trash: %s", type(e).__name__)
+
+    def refuse_waiting_drafts(self, c: IMAPClient, src: str, uids: list[int] | None = None, dst: str | None = None) -> None:
+        """An agent may not take away the draft of a message that waits for the owner: that would cancel the message, and look as
+        if the owner had done it. Nor may it move anything into Sent meanwhile, which is read as proof that the owner sent it.
+        uids: None for everything in src."""
+        drafts = [d for q in self.outbox.unsettled() if (d := self._draft_of(q))]
+        if hit := sorted(d["uid"] for d in drafts if d["folder"].lower() == src.lower() and (uids is None or d["uid"] in uids)):
+            raise MailError(f"Nothing was changed: {', '.join(map(str, hit))} in {src} waits for the owner's approval. Only the owner can "
+                            "take it back, on the approval page or in their mail app. To change it, use mail_update_draft.")
+        if drafts and dst and dst.lower() == (self._sent_folder(c) or "").lower():
+            raise MailError(f"Nothing was changed: while a message waits for the owner's approval, nothing is moved into {dst}, because "
+                            "what is there counts as sent by the owner. Try again when it is decided.")
 
     def drop_dealt_with(self) -> list[str]:
         """Take waiting messages off the queue whose draft the owner sent, changed or deleted in Mail, and return their subjects.
@@ -2472,6 +2488,7 @@ class MailService:
     def move(self, folder: str, uids: list[int], destination: str, *, uidvalidity: int | None = None) -> dict[str, Any]:
         with self.imap() as c:
             src, dst = self.resolve_folder(c, folder), self.resolve_folder(c, destination)
+            self.refuse_waiting_drafts(c, src, uids, dst)
             self._select(c, src, readonly=False, expect=uidvalidity)
             self._move_messages(c, uids, dst)
         return {"moved": uids, "from": src, "to": dst}
@@ -2480,6 +2497,7 @@ class MailService:
         with self.imap() as c:
             src = self.resolve_folder(c, folder)
             trash = self.resolve_folder(c, "trash")
+            self.refuse_waiting_drafts(c, src, uids)
             self._select(c, src, readonly=False, expect=uidvalidity)
             if src == trash:
                 if not self.s.allow_permanent_delete:
@@ -2560,7 +2578,8 @@ class MailService:
                 in_reply_to=str(old["In-Reply-To"]) if old["In-Reply-To"] else None,
                 references=str(old["References"]) if old["References"] else None,
             )
-            waiting = self.outbox.by_draft(folder, uv, uid)
+            waiting = next((q for q in self.outbox.unsettled() if (d := q.draft)
+                            and (d["folder"], d.get("uidvalidity"), d["uid"]) == (folder, uv, uid)), None)
             if waiting is not None and self.outbox.is_sending(waiting.id):
                 raise MailError(JUST_DECIDED)
             if waiting is not None:                 # refused or failed, the old version simply stays waiting with its draft
@@ -2602,6 +2621,7 @@ class MailService:
         sep = (delim.decode() if isinstance(delim, bytes) else delim) or "/"
         if any(f[2].startswith(exact + sep) for f in folders):
             raise MailError(f"'{exact}' has subfolders. Move or delete them first.")
+        self.refuse_waiting_drafts(c, exact)
         return exact, sep
 
     def _forget_folder(self, name: str) -> None:

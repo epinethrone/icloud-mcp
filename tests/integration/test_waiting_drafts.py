@@ -6,7 +6,8 @@ import pytest
 from imapclient import IMAPClient
 
 from icloud_mcp.config import Settings
-from icloud_mcp.mail import DraftGone, MailService
+from icloud_mcp.mail import DraftGone, MailError, MailService
+from icloud_mcp.mailbulk import bulk_action
 from test_local_stack import ENV, SINK, pytestmark, raw, seed  # noqa: F401
 
 
@@ -76,3 +77,13 @@ def test_a_message_sent_from_a_mail_app_that_left_the_draft_behind_is_not_sent_a
     with pytest.raises(DraftGone, match="already sent it from Mail"):
         mail.release(r["outbox_id"])
     assert set(SINK.glob("*.eml")) == before and mail.outbox.pending() == [] and counts(mail) == (0, 1, 1)
+
+
+def test_an_agent_cannot_cancel_a_waiting_message_through_its_draft(mail):
+    r = queue(mail)
+    uid, uv = r["draft"]["uid"], r["draft"]["uidvalidity"]
+    for change in (lambda: mail.move("Drafts", [uid], "Archive", uidvalidity=uv), lambda: mail.move("Drafts", [uid], "Sent", uidvalidity=uv),
+                   lambda: mail.delete("Drafts", [uid], uidvalidity=uv), lambda: bulk_action(mail, "Drafts", "trash", subject="Plan")):
+        with pytest.raises(MailError, match="waits for the owner's approval"):
+            change()
+    assert counts(mail) == (1, 0, 0) and mail.release(r["outbox_id"])["status"] == "sent"

@@ -7,6 +7,7 @@ from email.utils import make_msgid
 
 import pytest
 
+from icloud_mcp import mailbulk
 from icloud_mcp.mail import DraftGone, MailError, MailService, SendUnknown
 from icloud_mcp.outbox import Outbox
 from test_dashboard import SAME, client, signed_in, web  # noqa: F401
@@ -524,3 +525,80 @@ async def test_the_page_warns_about_a_similar_message_and_wants_a_tick(web, monk
         assert "you sent a message with the same subject to the same people" in page and 'name="override"' in page
         assert "Not sent" in (await c.post(path, data=form, **kw)).text and sent == []
         assert (await c.post(path, data={**form, "override": "1"}, **kw)).status_code in (200, 303) and len(sent) == 1
+
+
+# ------------------------------------------------------------------ an agent cannot cancel a waiting message through its draft
+WAITS = "waits for the owner's approval"
+
+
+def bulk(mail, monkeypatch, folder, action, **kw):
+    monkeypatch.setattr(mail.fake, "search", lambda crit, charset=None: list(mail.fake.folders[mail.fake.cur]))
+    monkeypatch.setattr(mailbulk, "_message_ids", lambda c, uids: {u: f"<{u}@example.org>" for u in uids})
+    return mailbulk.bulk_action(mail, folder, action, subject="Hello", **kw)
+
+
+@pytest.mark.parametrize("dst", ["Sent", "Archive", "Trash", "Projects"])
+def test_an_agent_cannot_move_or_delete_a_waiting_draft(mail, clock, dst):
+    r = queue(mail)
+    with pytest.raises(MailError, match=WAITS):
+        mail.move("drafts", [r["draft"]["uid"]], dst, uidvalidity=7)
+    with pytest.raises(MailError, match=WAITS):
+        mail.delete("Drafts", [r["draft"]["uid"]], uidvalidity=7)
+    for _ in range(3):
+        clock[0] += 15
+        assert mail.drop_dealt_with() == []
+    assert len(drafts(mail)) == 1 and mail.release(r["outbox_id"])["status"] == "sent"
+
+
+def test_nor_with_a_bulk_action_or_its_undo(mail, monkeypatch):
+    uid = mail.fake.add("Projects", draft_bytes(), (b"\\Draft",))
+    dry = bulk(mail, monkeypatch, "Projects", "move", destination="Drafts")
+    done = bulk(mail, monkeypatch, "Projects", "move", destination="Drafts", dry_run=False, confirm_token=dry["confirm_token"])
+    (uid,) = mail.fake.folders["Drafts"]
+    mail.send_draft(uid, uidvalidity=7)
+    with pytest.raises(MailError, match=WAITS):
+        bulk(mail, monkeypatch, "Drafts", "trash")
+    monkeypatch.setattr(mailbulk, "_search_ids", lambda c, ids: [uid])
+    with pytest.raises(MailError, match=WAITS):
+        mailbulk.bulk_undo(mail, done["action_id"])
+    assert mail.fake.folders["Drafts"] == [uid] and len(mail.outbox.pending()) == 1
+
+
+def test_nor_by_removing_or_renaming_the_folder_it_is_in(mail):
+    uid = mail.fake.add("Projects/2026", draft_bytes(), (b"\\Draft",))
+    mail.send_draft(uid, folder="Projects/2026", uidvalidity=7)
+    for change in (lambda: mail.delete_folder("Projects/2026"), lambda: mail.update_folder("Projects/2026", "Other")):
+        with pytest.raises(MailError, match=WAITS):
+            change()
+
+
+def test_nor_for_good_from_trash(mail):
+    mail.s = dataclasses.replace(mail.s, allow_permanent_delete=True)
+    uid = mail.fake.add("Deleted Messages", draft_bytes(), (b"\\Draft",))
+    mail.send_draft(uid, folder="Trash", uidvalidity=7)
+    with pytest.raises(MailError, match=WAITS):
+        mail.delete("Trash", [uid], uidvalidity=7)
+    assert trash(mail) == 1
+
+
+def test_nor_while_it_is_being_sent(mail, monkeypatch):
+    r = queue(mail)
+
+    def meanwhile(self, m, rc, before=None):
+        with pytest.raises(MailError, match=WAITS):
+            self.delete("Drafts", [r["draft"]["uid"]], uidvalidity=7)
+        before()
+        return {}
+    monkeypatch.setattr(MailService, "_smtp_send", meanwhile)
+    assert mail.release(r["outbox_id"])["status"] == "sent"
+
+
+def test_nothing_is_moved_into_sent_while_a_message_with_a_draft_waits(mail):
+    uid, other = mail.fake.add("INBOX", QUESTION), mail.fake.add("Drafts", draft_bytes())
+    r = queue(mail)
+    with pytest.raises(MailError, match="counts as sent by the owner"):
+        mail.move("INBOX", [uid], "Sent", uidvalidity=7)
+    assert mail.fake.folders["INBOX"] == [uid]
+    assert mail.move("Drafts", [other], "Archive", uidvalidity=7)["moved"] == [other]       # any other move is as before
+    mail.discard(r["outbox_id"])
+    assert mail.move("INBOX", [uid], "Sent", uidvalidity=7)["to"] == "Sent Messages"

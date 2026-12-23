@@ -178,11 +178,10 @@ class Outbox:
                                  "Nothing was queued. Do not retry: tell the owner to review the queue on "
                                  f"{approval_page}, where they can send or discard what is waiting.")
 
-    def by_draft(self, folder: str, uidvalidity: int | None, uid: int) -> QueuedMessage | None:
-        """The entry whose copy in Drafts this is: waiting, or being sent at this moment (see is_sending)."""
-        want = {"folder": folder, "uid": uid, "uidvalidity": uidvalidity}
+    def unsettled(self) -> list[QueuedMessage]:
+        """What waits, and what is being sent at this moment (see is_sending)."""
         with self._lock:
-            return next((q for q in [*self.pending(), *self._sending.values()] if q.draft == want), None)
+            return [*self.pending(), *self._sending.values()]
 
     def is_sending(self, item_id: str) -> bool:
         with self._lock:
