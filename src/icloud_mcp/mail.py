@@ -462,25 +462,29 @@ def build_reply(
     signature: str = "",
     attachments: list[dict[str, Any]] | None = None,
     max_attachment_bytes: int = 5 * 1024 * 1024,
+    own: set[str] | None = None,
 ) -> EmailMessage:
+    """own: every address of the owner. They are left out of the recipients worked out here; one passed in `to` or `cc` stays."""
     me = sender[1].lower()
+    mine = {me} | {a.lower() for a in own or ()}
     orig_from = parse_addrs(original.get_all("From", []))
     orig_to = parse_addrs(original.get_all("To", []))
     orig_cc = parse_addrs(original.get_all("Cc", []))
     reply_to = parse_addrs(original.get_all("Reply-To", [])) or orig_from
+    others = _dedupe(orig_to, exclude=mine)
 
     if to:
         rcpt_to = to
-    elif orig_from and all(a.lower() == me for _, a in orig_from):
-        rcpt_to = orig_to  # replying to a message I sent: continue to the same people
+    elif orig_from and all(a.lower() in mine for _, a in orig_from) and (others or not orig_to):
+        rcpt_to = orig_to  # replying to a message I sent: continue to the same people (one I sent to myself: back to its sender)
     else:
         rcpt_to = reply_to
     rcpt_cc: list[tuple[str, str]] = []
     if reply_all:
-        rcpt_to = _dedupe(rcpt_to + orig_to, exclude={me})
-        rcpt_cc = _dedupe(orig_cc, exclude={me} | {a.lower() for _, a in rcpt_to})
+        rcpt_to = _dedupe(rcpt_to + others)
+        rcpt_cc = _dedupe(orig_cc, exclude=mine | {a.lower() for _, a in rcpt_to})
     rcpt_cc = _dedupe(rcpt_cc + (cc or []), exclude={me} | {a.lower() for _, a in rcpt_to})
-    rcpt_to = _dedupe(rcpt_to, exclude={me}) or rcpt_to
+    rcpt_to = _dedupe(rcpt_to, exclude={me} if to else mine) or rcpt_to
     if not rcpt_to:
         raise MailError("Could not determine a recipient for the reply; pass 'to' explicitly.")
 
@@ -1622,7 +1626,7 @@ class MailService:
     def _scan_people(self, deep: bool) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
         """Read only the From/To/Cc headers of recent (or all) messages in INBOX and Sent and tally who is on them."""
         limits = {"INBOX": (None if deep else _SCAN_INBOX), "sent": (None if deep else _SCAN_SENT)}
-        me = (self.s.email_address or "").lower()
+        own = self.s.own_addresses
         people: dict[str, dict[str, Any]] = {}
         scanned = {"inbox": 0, "sent": 0, "inbox_total": 0, "sent_total": 0}
         with self.imap() as c:
@@ -1644,7 +1648,7 @@ class MailService:
                         for header, field in (("From", "from_them"), ("To", "to_them"), ("Cc", "to_them")):
                             for name, addr in hdr.addrs(header):
                                 a = addr.lower()
-                                if a == me:
+                                if a in own:
                                     continue
                                 p = people.setdefault(a, {"names": Counter(), "from_them": 0, "to_them": 0, "last": None})
                                 p[field] += 1
@@ -2033,7 +2037,7 @@ class MailService:
             raw, _, _, uv, _ = self._fetch_readable(c, folder, uid, readonly=False, uidvalidity=uidvalidity)   # a skeleton quotes the same
             original = email.message_from_bytes(raw, policy=policy.default)
             msg = build_reply(
-                original, sender=self.sender, body=body, body_html=body_html, reply_all=reply_all, quote=quote,
+                original, sender=self.sender, own=self.s.own_addresses, body=body, body_html=body_html, reply_all=reply_all, quote=quote,
                 to=parse_recipients(to, "to"), cc=parse_recipients(cc, "cc"), bcc=parse_recipients(bcc, "bcc"), signature=self.s.signature,
                 attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
             )

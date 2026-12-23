@@ -358,8 +358,10 @@ class Settings:
     @property
     def own_addresses(self) -> set[str]:
         """Every address that is the owner: the account address, the Apple ID, the mail logins and OWNER_ADDRESSES."""
-        return {a.strip().lower() for a in (self.email_address, self.username, self.imap_username, self.smtp_username,
-                                            *self.owner_addresses) if a and "@" in a}
+        own = {a.strip().lower() for a in (self.email_address, self.username, self.imap_username, self.smtp_username,
+                                           *self.owner_addresses) if a and "@" in a}
+        apple = ("icloud.com", "me.com", "mac.com")        # one mailbox under up to three names
+        return own | {f"{a.rpartition('@')[0]}@{d}" for a in own if a.rpartition("@")[2] in apple for d in apple}
 
     @property
     def effective_tool_timeout(self) -> int:

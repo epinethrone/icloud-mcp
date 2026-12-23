@@ -637,7 +637,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `CALDAV_AUTH` | auto | `basic` sends Basic credentials with the first request instead of waiting for a 401 (only over https or to this computer); `auto` does that for iCloud and a local server, and negotiates (Basic or Digest) with others |
 | `WARMUP_ON_START` | true | Sign in to mail, calendar and contacts in the background right after start, so the first call is fast |
 | `TOOL_WORKERS` | 8 | Tool calls that can run at the same time |
-| `OWNER_ADDRESSES` | (none) | More addresses that are yours (aliases), so invitations to them count as yours |
+| `OWNER_ADDRESSES` | (none) | More addresses that are yours (aliases), so invitations to them count as yours and a reply to all leaves them out |
 | `AGENT_NOTES_FILE` | (none) | Your own rules for agents, added to the instructions and served as `icloud://agent-notes` (see `docs/agent-notes.example.md`) |
 | `DATA_DIR` | `./data` (`/data` in Docker) | OAuth state and the outbox |
 | `ADMIN_PORT` | off | Loopback-only admin API for the menu bar app (its token is `admin-token` in `DATA_DIR`) |

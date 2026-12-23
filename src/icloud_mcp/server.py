@@ -997,7 +997,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - folder, uid and uidvalidity come from the same mail_search_messages result; omitting uidvalidity skips the renumbering check.
                 - Omit to and the reply goes to Reply-To, else From; for a message you sent yourself it goes to that message's To.
                 - An explicit to replaces the computed To, but reply_all=true still adds the original To and Cc. cc is added to the computed Cc.
-                - Your own address is removed unless it is the only recipient.
+                - Your own addresses are removed unless no one else is left.
                 - body is only your new text: the signature follows it, then 'On <date>, <sender> wrote:' and the quote unless quote_original=false. An HTML quote is built only when body_html is given.
                 Behavior:
                 - Same gates as mail_send_message: with SEND_REQUIRES_APPROVAL=true (the default) the reply is queued (or saved to Drafts on a local server), NOT sent; with it off it goes out at once; draft=true only saves it.
