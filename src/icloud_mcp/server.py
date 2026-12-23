@@ -82,6 +82,7 @@ To = Annotated[list[str], _d("Addresses: 'anna@example.org' or 'Anna <anna@examp
 Cc = Annotated[list[str] | None, _d("Cc addresses (visible to all recipients).")]
 Bcc = Annotated[list[str] | None, _d("Bcc addresses (hidden from other recipients).")]
 BodyHtml = Annotated[str | None, _d("Optional HTML version of the body; the plain-text 'body' is always required.")]
+FromAddress = Annotated[str | None, _d("Which of the owner's own addresses to send from; omit for the usual one.")]
 Draft = Annotated[bool, _d("true = save to Drafts for the user to review instead of sending.")]
 CalRead = Annotated[str | None, _d("Calendar name (calendar_list_calendars); omit for all.")]
 CalWrite = Annotated[str | None, _d("Calendar name (calendar_list_calendars); omit for the default.")]
@@ -949,6 +950,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 body_html: BodyHtml = None,
                 attachments: Attachments = None,
                 draft: Draft = False,
+                from_address: FromAddress = None,
             ) -> dict[str, Any]:
                 """Compose a new email from scratch and send it, or save it to Drafts with draft=true.
 
@@ -958,6 +960,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - body is plain text; body_html, if given, goes alongside it as multipart/alternative. The owner's signature (EMAIL_SIGNATURE) is appended to both.
                 - Each attachment may be at most MAX_ATTACHMENT_BYTES (default 5 MB).
                 - Omitted cc, bcc, body_html and attachments are simply left out.
+                - from_address: only the account's address or one of SENDER_ADDRESSES; any other is refused.
                 - draft=true only saves to Drafts: no approval, no recipient checks, nothing leaves.
                 Behavior:
                 - With SEND_REQUIRES_APPROVAL=true (the default) the message is NOT sent: it is queued on the owner's approval page (expires after 24 h by default) or, on a local server, saved to Drafts for the owner to send. With it off, it goes out at once and a copy is saved to Sent.
@@ -972,7 +975,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - a full approval queue: do not retry; tell the owner.
                 - an SMTP failure: check Sent before retrying, it may have gone out."""
                 return mail.send(to=to, subject=subject, body=body, body_html=body_html, cc=cc, bcc=bcc,
-                                 attachments=_atts(attachments), draft=draft)
+                                 attachments=_atts(attachments), draft=draft, from_address=from_address)
 
             @tool(annotations=_WRITE)
             @_guard
@@ -997,7 +1000,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - folder, uid and uidvalidity come from the same mail_search_messages result; omitting uidvalidity skips the renumbering check.
                 - Omit to and the reply goes to Reply-To, else From; for a message you sent yourself it goes to that message's To.
                 - An explicit to replaces the computed To, but reply_all=true still adds the original To and Cc. cc is added to the computed Cc.
-                - Your own addresses are removed unless no one else is left.
+                - Your own addresses are removed unless no one else is left. The reply comes from the one the message was sent to, if it is in SENDER_ADDRESSES.
                 - body is only your new text: the signature follows it, then 'On <date>, <sender> wrote:' and the quote unless quote_original=false. An HTML quote is built only when body_html is given.
                 Behavior:
                 - Same gates as mail_send_message: with SEND_REQUIRES_APPROVAL=true (the default) the reply is queued (or saved to Drafts on a local server), NOT sent; with it off it goes out at once; draft=true only saves it.
@@ -1024,6 +1027,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 note_html: Annotated[str | None, _d("Optional HTML version of the note.")] = None,
                 draft: Draft = False,
                 uidvalidity: UidValidity = None,
+                from_address: FromAddress = None,
             ) -> dict[str, Any]:
                 """Forward one received message inline to new recipients, with a 'Fwd:' subject, the original header block and, by default, its attachments.
 
@@ -1042,7 +1046,8 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - an unusable or disallowed address.
                 - an SMTP failure: check Sent before retrying."""
                 return mail.forward(folder, uid, to, note=note, note_html=note_html, cc=cc, bcc=bcc,
-                                    include_attachments=include_attachments, draft=draft, uidvalidity=uidvalidity)
+                                    include_attachments=include_attachments, draft=draft, uidvalidity=uidvalidity,
+                                    from_address=from_address)
 
             @tool(annotations=_WRITE)
             @_guard
@@ -1188,7 +1193,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                                   to: Annotated[list[str] | None, _d("New recipients; omit to keep.")] = None, cc: Cc = None, bcc: Bcc = None,
                                   subject: Annotated[str | None, _d("New subject; omit to keep.")] = None,
                                   body: Annotated[str | None, _d("New plain-text body (the signature is added); omit to keep the current body.")] = None,
-                                  body_html: BodyHtml = None, attachments: Attachments = None,
+                                  body_html: BodyHtml = None, attachments: Attachments = None, from_address: FromAddress = None,
                                   folder: Annotated[str, _d("Where the draft is; default Drafts.")] = "Drafts") -> dict[str, Any]:
                 """Change a draft saved in Drafts by saving a new version and moving the old one to Trash; only the fields you pass change, and nothing is sent.
 
@@ -1209,7 +1214,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - 'No message with uid' or out-of-date uids: search Drafts again.
                 - 'is not a saved draft', an unusable address, or an oversized attachment."""
                 return mail.update_draft(uid, folder=folder, uidvalidity=uidvalidity, to=to, cc=cc, bcc=bcc, subject=subject,
-                                         body=body, body_html=body_html, attachments=_atts(attachments))
+                                         body=body, body_html=body_html, attachments=_atts(attachments), from_address=from_address)
 
             @tool(annotations=_WRITE)
             @_guard

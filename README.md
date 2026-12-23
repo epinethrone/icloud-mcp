@@ -540,6 +540,7 @@ Tools that save an agent guesswork:
   what you still owe, without newsletters.
 - `calendar_create_event` reports overlapping events and likely duplicates, and can refuse to create either;
   `calendar_list_events` with `needs_reply` finds invitations still waiting for an answer.
+- `SENDER_ADDRESSES` lists the other addresses you send from: a reply comes from the one that was written to.
 - `OWNER_ADDRESSES` lists your aliases, so invitations sent to them count as yours.
 
 With many tools some clients choose less reliably: `TOOLS=essential` loads a smaller core set, and `TOOLS=mail,calendar`
@@ -637,6 +638,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `CALDAV_AUTH` | auto | `basic` sends Basic credentials with the first request instead of waiting for a 401 (only over https or to this computer); `auto` does that for iCloud and a local server, and negotiates (Basic or Digest) with others |
 | `WARMUP_ON_START` | true | Sign in to mail, calendar and contacts in the background right after start, so the first call is fast |
 | `TOOL_WORKERS` | 8 | Tool calls that can run at the same time |
+| `SENDER_ADDRESSES` | (none) | More addresses you send from (iCloud aliases or your custom domains), comma-separated. A reply comes from the one that received the message, everything else from `ICLOUD_EMAIL_ADDRESS` unless you ask your agent for another one of these; any other From address is refused. They count as `OWNER_ADDRESSES` too |
 | `OWNER_ADDRESSES` | (none) | More addresses that are yours (aliases), so invitations to them count as yours and a reply to all leaves them out |
 | `AGENT_NOTES_FILE` | (none) | Your own rules for agents, added to the instructions and served as `icloud://agent-notes` (see `docs/agent-notes.example.md`) |
 | `DATA_DIR` | `./data` (`/data` in Docker) | OAuth state and the outbox |
