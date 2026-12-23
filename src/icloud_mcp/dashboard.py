@@ -42,10 +42,11 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import passkeys as P
-from .approvals import flagged
+from .approvals import flagged, sent_line, uncertain_notes
 from .auth import client_source
 from .audit import AuditLog
 from .config import Settings, owner_password_problem
+from .mail import SendUnknown
 
 log = logging.getLogger(__name__)
 
@@ -166,12 +167,16 @@ class ApprovalSource:
         """{'title', 'badge', 'rows': [(label, value)], 'text', 'notes': [str], 'warnings': [str], 'needs_override': bool}"""
         raise NotImplementedError
 
+    def uncertain(self) -> list[str]:
+        """What the owner should know about sends that were interrupted."""
+        return []
+
     def contexts(self, items: list[Any], prune: bool = True) -> dict[str, Any]:
         """prune=True only with the whole queue: it forgets what is kept for requests not in items."""
         return {}
 
     def release(self, q: Any) -> str:
-        """Do it; return a one-line result for the page. Raises on failure (and puts the item back)."""
+        """Do it; return a one-line result for the page. Raises on failure (and puts the item back, except after SendUnknown)."""
         raise NotImplementedError
 
     def discard(self, q: Any) -> None:
@@ -186,6 +191,9 @@ class MailApprovals(ApprovalSource):
 
     def pending(self):
         return self.mail.outbox.pending()
+
+    def uncertain(self):
+        return uncertain_notes(self.mail)
 
     def contexts(self, items, prune=True):
         return self.mail.approval_contexts(items, prune=prune) if items else {}
@@ -211,8 +219,7 @@ class MailApprovals(ApprovalSource):
                 "needs_override": bool(flagged(d))}
 
     def release(self, q):
-        r = self.mail.release(q.id)
-        return f"Sent to {', '.join(r.get('recipients', []))}." + (f" {r['warning']}" if r.get("warning") else "")
+        return f"Sent {sent_line(self.mail.release(q.id))}"
 
     def discard(self, q):
         self.mail.outbox.claim(q.id)
@@ -918,6 +925,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
                          f'<tbody>{"".join(trs)}</tbody></table>{more}')
         else:
             wait_body = hint("When an agent sends mail, invites someone or writes an iMessage, it waits here until you decide.")
+        wait_body = "".join(f'<p class="alert">{_esc(x)}</p>' for src in d.sources.values() for x in src.uncertain()) + wait_body
         left = [card("Waiting for your approval", wait_body, link=("Open Approvals", "/dashboard/approvals") if n else None)]
         entries = audit.entries(limit=5)
         acts = "".join(f'<li><time>{d.fmt_time(e.get("t"))}</time><span>{_entry_text(e)}</span></li>' for e in entries)
@@ -1002,7 +1010,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         waiting.sort(key=lambda w: w[1].expires_at)
         total = len(waiting)
         recent_n = sum(time.time() - q.created_at < 3600 for _, q, _ in waiting)
-        cards = []
+        cards = [f'<p class="alert">{_esc(x)}</p>' for src in d.sources.values() for x in src.uncertain()]
         if recent_n > 2:
             cards.append(f'<p class="alert">Agents asked for {recent_n} of these in the last hour. Approve only what you asked for.</p>')
         if not total:
@@ -1101,10 +1109,12 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
             return await failed("Not sent: tick the box under the warning if you still want it sent.", 422)
         try:
             note = await asyncio.to_thread(src.release, q)
-        except Exception as e:  # noqa: BLE001  -- release() puts the item back; the owner can retry or discard
+        except Exception as e:  # noqa: BLE001  -- release() puts the item back unless it may have gone out; the owner can retry or discard
             log.warning("Release of %s %s failed: %s", src.kind, q.id, e)
-            audit.record("approval.failed", **who, ok=False, summary=f"Could not send {v['badge'].lower()} “{v['title']}”", kind=src.kind)
-            return await failed(f"Not sent (still waiting): {for_owner(str(e))}", 502)
+            unknown = isinstance(e, SendUnknown)
+            audit.record("approval.failed", **who, ok=False, kind=src.kind,
+                         summary=("Got no clear answer while sending" if unknown else "Could not send") + f" {v['badge'].lower()} “{v['title']}”")
+            return await failed(("" if unknown else "Not sent (still waiting): ") + for_owner(str(e)), 502)
         audit.record("approval.sent", **who, summary=f"Approved {v['badge'].lower()} “{v['title']}”", kind=src.kind,
                      recipients=[val for k, val in v["rows"] if k in ("To", "Guests", "Will be delivered to")])
         return done(note)
