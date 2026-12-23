@@ -18,6 +18,8 @@ Update the Mac helper before the server whenever its version changes.
   message, and a draft you sent, edited or deleted cancels it, also on the open dashboard.
 - **A saved draft that waits for approval (`mail_send_draft`) is checked just before it is sent**, with or without the setting: if
   you sent, edited or deleted it in the meantime, the waiting copy is cancelled instead of going out as well.
+- **Both also notice a message you sent from a mail app that left the draft behind**: the server looks in Sent for the same subject,
+  people and text. The same subject and people with another text is a warning that needs a tick before it is sent.
 
 ## 0.14.1
 

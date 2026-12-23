@@ -1,7 +1,9 @@
 """DRAFT_WHILE_WAITING: a message waiting for approval is also in Drafts, and whichever one the owner uses, it goes out once."""
 import contextlib
 import dataclasses
+import datetime
 import re
+from email.utils import make_msgid
 
 import pytest
 
@@ -403,3 +405,122 @@ async def test_the_open_page_and_the_activity_log_notice(web, monkeypatch, clock
             state = (await c.get("/dashboard/state.json")).json()
         assert state["waiting"] == 0 and state["v"] != first["v"] and sent == []
         assert "removed “Hello” from the waiting requests" in (await c.get("/dashboard/activity")).text
+
+
+# ------------------------------------------------------------------ sent from a mail app that leaves the draft behind
+def sent_from_app(mail, *, subject="Hello", to="Bob <BOB@example.org>", body="First text", mid="<0A1B2C3D-4E5F@example.com>", after=30):
+    """What a mail app files in Sent: its own Message-ID, a name in To, its own line breaks. The draft stays where it is."""
+    raw = f"From: Me <me@icloud.com>\r\nTo: {to}\r\nSubject: {subject}\r\nMessage-ID: {mid}\r\n\r\n{body}\r\n".encode()
+    uid = mail.fake.add("Sent Messages", raw, (b"\\Seen",))
+    mail.fake.dates[("Sent Messages", uid)] = datetime.datetime.fromtimestamp(mail.outbox.pending()[0].created_at + after)
+
+
+@pytest.mark.parametrize("body", ["First text", "First\r\ntext\r\n\r\nSent from my phone", "> First text"])
+def test_sent_from_mail_with_the_draft_left_behind_leaves_the_list_at_once(mail, clock, body):
+    queue(mail)
+    sent_from_app(mail, body=body)
+    assert mail.drop_dealt_with() == ["Hello"] and mail.outbox.pending() == []
+    assert drafts(mail) == [] and trash(mail) == 1 and mail.sent == []
+
+
+def test_an_approval_right_after_sending_from_mail_does_not_send_it_twice(mail):
+    r = queue(mail)
+    sent_from_app(mail)
+    with pytest.raises(DraftGone, match="already sent it from Mail"):
+        mail.release(r["outbox_id"])
+    assert mail.sent == [] and mail.outbox.pending() == [] and trash(mail) == 1
+
+
+@pytest.mark.parametrize("kw", [{"subject": "Hello again"}, {"to": "carol@example.org"}, {"to": "bob@example.org, carol@example.org"},
+                                {"after": -60}, {"mid": make_msgid(domain="example.com")}],
+                         ids=["another subject", "another person", "one more person", "sent before", "approved here"])
+def test_other_mail_in_sent_changes_nothing(mail, clock, kw):
+    r = queue(mail)
+    sent_from_app(mail, **kw)
+    assert mail.drop_dealt_with() == [] and not mail.sent_similar(r["outbox_id"])
+    assert mail.release(r["outbox_id"])["status"] == "sent" and len(mail.sent) == 1
+
+
+def test_another_text_to_the_same_people_is_a_warning_not_a_verdict(mail, clock):
+    r = queue(mail)
+    sent_from_app(mail, body="Something else")
+    assert mail.drop_dealt_with() == [] and mail.describe_queued(mail.outbox.pending()[0])["sent_similar"] is True
+    assert mail.release(r["outbox_id"])["status"] == "sent" and len(mail.sent) == 1
+
+
+def test_a_similar_message_found_only_at_the_last_look_asks_once(mail):
+    r = queue(mail)
+    sent_from_app(mail, body="Something else")
+    with pytest.raises(MailError, match="same subject"):
+        mail.release(r["outbox_id"])
+    assert mail.sent == [] and len(mail.outbox.pending()) == 1
+    assert mail.release(r["outbox_id"])["status"] == "sent" and len(mail.sent) == 1
+
+
+def test_a_page_that_polls_during_the_send_does_not_make_it_ask_again(mail, clock, monkeypatch):
+    r = queue(mail)
+    sent_from_app(mail, body="Something else")
+    mail.drop_dealt_with()
+
+    def polled(self, m, rc, before=None):
+        self.drop_dealt_with()                                              # the message is not in the queue at this moment
+        before()
+        return {}
+    monkeypatch.setattr(MailService, "_smtp_send", polled)
+    assert mail.release(r["outbox_id"])["status"] == "sent"
+
+
+def test_when_sent_cannot_be_read_nothing_goes_out_and_it_keeps_waiting(mail, monkeypatch):
+    r, select = queue(mail), MailService._select
+
+    def refuse(c, folder, **kw):
+        if folder == "Sent Messages":
+            raise MailError("Could not open the folder")
+        return select(c, folder, **kw)
+    monkeypatch.setattr(MailService, "_select", staticmethod(refuse))
+    with pytest.raises(MailError, match="Could not open"):
+        mail.release(r["outbox_id"])
+    assert mail.sent == [] and len(mail.outbox.pending()) == 1 and len(drafts(mail)) == 1
+
+
+def test_a_mailbox_without_a_sent_folder_can_still_send(mail, monkeypatch):
+    r, resolve = queue(mail), MailService.resolve_folder
+
+    def none(self, c, name):
+        if name == "sent":
+            raise MailError("Could not locate the 'sent' folder on the server.")
+        return resolve(self, c, name)
+    monkeypatch.setattr(MailService, "resolve_folder", none)
+    assert mail.release(r["outbox_id"])["status"] == "sent" and drafts(mail) == []
+
+
+@pytest.mark.parametrize("dashboard", ["true", "false"])
+async def test_the_page_warns_about_a_similar_message_and_wants_a_tick(web, monkeypatch, clock, dashboard):  # noqa: F811
+    app, mcp, _, sent = web(DRAFT_WHILE_WAITING="true", DASHBOARD=dashboard)
+    svc, imap = [], FakeIMAP()
+    monkeypatch.setattr(MailService, "imap", lambda self, **kw: (svc.append(self), contextlib.nullcontext(imap))[1])
+    monkeypatch.setattr(MailService, "resolve_folder", lambda self, c, n: {"sent": "Sent Messages", "drafts": "Drafts", "trash": "Deleted Messages"}.get(n.lower(), n))
+    await mcp._tool_manager.get_tool("mail_send_message").run({"to": ["bob@example.org"], "subject": "Hello", "body": "First text"}, None)
+    mail = svc[0]
+    mail.fake = imap
+    async with client(app) as c:
+        if dashboard == "true":
+            token = await signed_in(c)
+            before = (await c.get("/dashboard/state.json")).json()
+            sent_from_app(mail, body="Something else")
+            clock[0] += 15
+            after = (await c.get("/dashboard/state.json")).json()
+            assert after["waiting"] == before["waiting"] == 1 and after["v"] != before["v"]         # so an open page shows the warning
+            page = (await c.get("/dashboard/approvals")).text
+            form = {"csrf": token, "kind": "mail", "action": "approve", **dict(re.findall(r'name="(id|sha)" value="([^"]+)"', page))}
+            path, kw = "/dashboard/approvals/act", {"headers": SAME}
+        else:
+            sent_from_app(mail, body="Something else")
+            mail.drop_dealt_with()
+            page = (await c.post("/outbox", data={"password": "correct-horse-battery"})).text
+            approve = next(f for f in page.split("<form")[1:] if 'value="approve"' in f)
+            form = dict(re.findall(r'name="(id|kind|action|exp|tok)" value="([^"]*)"', approve))
+            path, kw = "/outbox/act", {}
+        assert "you sent a message with the same subject to the same people" in page and 'name="override"' in page
+        assert "Not sent" in (await c.post(path, data=form, **kw)).text and sent == []
+        assert (await c.post(path, data={**form, "override": "1"}, **kw)).status_code in (200, 303) and len(sent) == 1

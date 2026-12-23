@@ -26,7 +26,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from .auth import OwnerOAuthProvider, client_source
 from .config import Settings
-from .mail import DraftGone, MailService, SendUnknown
+from .mail import SIMILAR_SENT, DraftGone, MailService, SendUnknown
 
 log = logging.getLogger(__name__)
 
@@ -78,13 +78,15 @@ def _row(label: str, value: str) -> str:
 
 
 def flagged(d: dict[str, Any]) -> str:
-    """The warnings the original message carried: a reply to a message that tried to steer an agent needs a deliberate yes."""
+    """What needs a deliberate yes: the warnings the original message carried (a reply to one that tried to steer an agent), and a
+    similar message the owner sent since."""
+    similar = f'<p class="warn">{html.escape(SIMILAR_SENT)}</p>' if d.get("sent_similar") else ""
     found = list((d.get("original") or {}).get("safety_warnings") or [])
     if d.get("agent_added_recipients"):
         found.append("A recipient's address was added to a contact by an agent, not by you.")
     if not found:
-        return ""
-    return ('<p class="warn">The message this answers looked like an attempt to steer the agent:</p><ul>'
+        return similar
+    return (similar + '<p class="warn">The message this answers looked like an attempt to steer the agent:</p><ul>'
             + "".join(f"<li>{html.escape(w)}</li>" for w in found) + "</ul>")
 
 
@@ -266,9 +268,9 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
         if kind == "mail" and str(form.get("override", "")) != "1":
             d = await asyncio.to_thread(mail.describe_queued, q)          # the page's own source: the memo, else a fresh read
             if _flagged(d):
-                log.info("Approval of %s refused without the override: the original carried safety warnings", q.id)
-                return await asyncio.to_thread(_queue_page, '<p class="err">Not sent: this message answers one that looked like an '
-                                               'attempt to steer the agent. Tick the box under it if you still want it sent.</p>')
+                log.info("Approval of %s refused without the override: it carries a warning", q.id)
+                return await asyncio.to_thread(_queue_page, '<p class="err">Not sent: read the warning on this message, and tick the box '
+                                               'under it if you still want it sent.</p>')
         try:
             result = (await asyncio.to_thread(imessage.release, box, q.id) if kind == "imessage"
                       else await asyncio.to_thread(mail.release, q.id))

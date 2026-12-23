@@ -64,3 +64,15 @@ def test_discarding_moves_the_draft_to_trash(mail):
     r = queue(mail)
     assert mail.discard(r["outbox_id"]) == "Its draft is in Trash."
     assert counts(mail) == (0, 0, 1) and mail.outbox.pending() == []
+
+
+def test_a_message_sent_from_a_mail_app_that_left_the_draft_behind_is_not_sent_again(mail):
+    before, r = set(SINK.glob("*.eml")), queue(mail)
+    draft = email.message_from_bytes(mail.outbox.pending()[0].raw, policy=policy.default)
+    copy = raw(From="Test User <test@icloud.test>", To="Bob <bob@example.org>", Subject="Plan", Message_ID="<0A1B2C3D-4E5F@example.org>",
+               body=draft.get_content())
+    in_mail_app("Sent Messages", lambda c: c.append("Sent Messages", copy.as_bytes(policy=policy.SMTP)))
+    assert counts(mail) == (1, 1, 0)
+    with pytest.raises(DraftGone, match="already sent it from Mail"):
+        mail.release(r["outbox_id"])
+    assert set(SINK.glob("*.eml")) == before and mail.outbox.pending() == [] and counts(mail) == (0, 1, 1)

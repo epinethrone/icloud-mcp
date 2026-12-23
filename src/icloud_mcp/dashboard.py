@@ -46,7 +46,7 @@ from .approvals import flagged, sent_line, uncertain_notes
 from .auth import client_source
 from .audit import AuditLog
 from .config import Settings, owner_password_problem
-from .mail import DraftGone, SendUnknown
+from .mail import SIMILAR_SENT, DraftGone, SendUnknown
 
 log = logging.getLogger(__name__)
 
@@ -171,6 +171,10 @@ class ApprovalSource:
         """What the owner should know about sends that were interrupted."""
         return []
 
+    def version(self, q: Any) -> str:
+        """Changes when an open page should show this request again."""
+        return q.sha256
+
     def tidy(self) -> list[str]:
         """Drop what the owner already dealt with elsewhere; returns the titles. Called while a page is open."""
         return []
@@ -200,6 +204,9 @@ class MailApprovals(ApprovalSource):
     def uncertain(self):
         return uncertain_notes(self.mail)
 
+    def version(self, q):
+        return q.sha256 + ("+similar" if self.mail.sent_similar(q.id) else "")
+
     def tidy(self):
         return self.mail.drop_dealt_with()
 
@@ -212,6 +219,8 @@ class MailApprovals(ApprovalSource):
         rows = [("From", d["from"]), ("To", d["to"]), ("Cc", d["cc"]), ("Bcc", d["bcc"]),
                 ("Will be delivered to", ", ".join(d["envelope_recipients"]))]
         warnings = list((d.get("original") or {}).get("safety_warnings") or [])
+        if d.get("sent_similar"):
+            warnings.append(SIMILAR_SENT)
         if d.get("agent_added_recipients"):
             warnings.append("A recipient's address was added to a contact by an agent, not by you: "
                             + ", ".join(d["agent_added_recipients"]))
@@ -493,7 +502,7 @@ class Dashboard:
 
     def fingerprint(self) -> tuple[int, str]:
         """How many requests wait, and a value that changes when any of them arrives, leaves or changes (state.json)."""
-        keys = [f"{src.kind}:{q.id}:{q.sha256}" for src in self.sources.values() for q in src.pending()]
+        keys = [f"{src.kind}:{q.id}:{src.version(q)}" for src in self.sources.values() for q in src.pending()]
         return len(keys), hashlib.sha256("\n".join(sorted(keys) + [str(self.paused())]).encode()).hexdigest()[:16]
 
     def paused(self) -> bool:
