@@ -36,7 +36,7 @@ ENABLE_REMINDERS ENABLE_NOTES ENABLE_DRIVE ENABLE_MAPS ENABLE_PHOTOS ENABLE_PHOT
 IMESSAGE_MAX_AGE_DAYS IMESSAGE_HIDE_SHORT_CODES IMESSAGE_NEVER_SEND IMESSAGE_ALLOW_SEND IMESSAGE_SEND_REQUIRES_APPROVAL
 IMESSAGE_SEND_ALLOWLIST SHORTCUTS_ALLOW BRIDGE_JOB_TIMEOUT_SECONDS
 READ_ONLY
-OWNER_PASSWORD_LOGIN DASHBOARD_SESSION_MINUTES AUDIT_LOG AUDIT_KEEP_DAYS
+OWNER_PASSWORD_LOGIN DASHBOARD_SESSION_MINUTES AUDIT_LOG AUDIT_READS AUDIT_KEEP_DAYS
 """.split())
 _dashboard_values: dict[str, str] = {}   # the dashboard's values while Settings.from_env runs; they win over the environment
 
@@ -232,6 +232,7 @@ class Settings:
     owner_password_login: bool = True   # OWNER_PASSWORD_LOGIN: false = the dashboard signs in with a passkey only (once one exists)
     dashboard_session_minutes: int = 30  # DASHBOARD_SESSION_MINUTES: a dashboard session ends after this long without use
     audit_log: bool = True        # AUDIT_LOG: record writes, approvals and sign-ins in DATA_DIR/audit.jsonl
+    audit_reads: bool = False     # AUDIT_READS: also record what agents search and read (with the subjects of opened messages) in DATA_DIR/reads.jsonl
     audit_keep_days: int = 90     # AUDIT_KEEP_DAYS: how long activity entries are kept
     invites_require_approval: bool = False  # ALLOW_CALENDAR_INVITES=approve: such writes wait for the owner on the dashboard
     dashboard_settings: str = "edit"        # DASHBOARD_SETTINGS: edit | view (shown, not changeable) | off (settings.json ignored)
@@ -350,6 +351,7 @@ class Settings:
             owner_password_login=_bool("OWNER_PASSWORD_LOGIN", True),
             dashboard_session_minutes=max(5, min(_int("DASHBOARD_SESSION_MINUTES", 30), 720)),
             audit_log=_bool("AUDIT_LOG", True),
+            audit_reads=_bool("AUDIT_READS", False),
             audit_keep_days=max(1, min(_int("AUDIT_KEEP_DAYS", 90), 3650)),
             invites_require_approval=_str("ALLOW_CALENDAR_INVITES").lower() == "approve",
         )

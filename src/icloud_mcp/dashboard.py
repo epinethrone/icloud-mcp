@@ -1110,8 +1110,9 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         return done(note)
 
     # -- activity ------------------------------------------------------------------------------------------------------
-    _FILTERS = {"all": ("All", ()), "approvals": ("Approvals", ("approval.",)), "agents": ("Agents", ("tool.",)),
-                "signins": ("Sign-ins", ("signin.", "passkey.", "app."))}
+    reads = audit.reads if audit.reads is not None and (audit.reads.enabled or audit.reads.path.exists()) else None    # AUDIT_READS
+    _FILTERS = {"all": ("Changes" if reads else "All", ()), "approvals": ("Approvals", ("approval.",)), "agents": ("Agents", ("tool.",)),
+                "signins": ("Sign-ins", ("signin.", "passkey.", "app.")), **({"reads": ("Reads", ())} if reads else {})}
 
     @mcp.custom_route("/dashboard/activity", methods=["GET"])
     async def activity(request: Request) -> Response:
@@ -1120,13 +1121,16 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
             return to_signin(request)
         which = request.query_params.get("filter", "all")
         which = which if which in _FILTERS else "all"
-        entries = await asyncio.to_thread(audit.entries, 300, _FILTERS[which][1])
-        chain = await asyncio.to_thread(audit.verify)
+        source = reads if which == "reads" else audit
+        entries = await asyncio.to_thread(source.entries, 300, _FILTERS[which][1])
+        chain = await asyncio.to_thread(source.verify)
         seg = "".join(f'<a href="/dashboard/activity?filter={k}"{" aria-current=page" if k == which else ""}>{label}</a>'
                       for k, (label, _) in _FILTERS.items())
         cards = [f'<nav class="seg" aria-label="Filter">{seg}</nav>']
         if not s.audit_log:
             cards.append('<p class="alert">The activity log is turned off on this server (AUDIT_LOG=false).</p>')
+        elif which == "reads" and not reads.enabled:
+            cards.append(f'<p class="alert">Reads are no longer recorded (AUDIT_READS=false). What is here goes when it is {s.audit_keep_days} days old.</p>')
         days: dict[Any, list[dict[str, Any]]] = {}
         today = datetime.now(d.tz).date()
         for e in entries:
@@ -1136,25 +1140,31 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
             lis = "".join(f'<li><time>{d.fmt_time(e.get("t"))}</time><span>{_entry_text(e, full=True)}</span></li>' for e in items)
             cards.append(card(label, f'<ol class="log">{lis}</ol>'))
         if not entries:
-            cards.append(card("Nothing recorded yet", hint("Writes by agents, your approvals and every sign-in appear here.")))
+            cards.append(card("Nothing recorded yet", hint("Searches and reads by agents appear here." if which == "reads" else
+                                                           "Writes by agents, your approvals and every sign-in appear here.")))
+        elif which == "reads" and len(entries) == 300:
+            cards.append(hint("These are the newest 300. The download has the older ones too."))
         since = d.fmt_time(chain.get("since"), with_day=True) if chain.get("since") else ""
         if chain["ok"]:
             state, text = chip("Verified", "ok"), f'{chain["entries"]} entries, none changed since they were written' + (f" (oldest kept: {since})." if since else ".")
         else:
             state, text = chip("Changed", "err"), f'The log was changed after it was written, at entry {chain.get("broken_at")}. Entries from there on cannot be trusted.'
-        cards.append(card("About this log", f"<p>{_esc(text)}</p>" + hint(f"Kept for {s.audit_keep_days} days. Names, addresses and subjects; "
-                                                                          "no message bodies, passwords or tokens."),
-                          link_button("Download as JSON", "/dashboard/activity.json"), state))
-        return d.page("Activity", "activity", "".join(cards), got[1], lede="What changed on this server, newest first.")
+        holds = ("Where agents looked, what they asked for and the subjects of messages they opened; no message bodies." if which == "reads" else
+                 "Names, addresses and subjects; no message bodies, passwords or tokens.")
+        cards.append(card("About this log", f"<p>{_esc(text)}</p>" + hint(f"Kept for {s.audit_keep_days} days. {holds}"),
+                          link_button("Download as JSON", "/dashboard/activity.json" + ("?filter=reads" if which == "reads" else "")), state))
+        return d.page("Activity", "activity", "".join(cards), got[1],
+                      lede="What agents searched and read, newest first." if which == "reads" else "What changed on this server, newest first.")
 
     @mcp.custom_route("/dashboard/activity.json", methods=["GET"])
     async def activity_json(request: Request) -> Response:
         got = signed_in(request)
         if got is None:
             return to_signin(request)
-        entries = await asyncio.to_thread(audit.entries, 100000)
+        source, name = (reads, "reads") if reads and request.query_params.get("filter") == "reads" else (audit, "activity")
+        entries = await asyncio.to_thread(source.entries, 100000)
         return Response(json.dumps(list(reversed(entries)), ensure_ascii=False, indent=1), media_type="application/json",
-                        headers={**_HEADERS, "Content-Disposition": 'attachment; filename="icloud-mcp-activity.json"'})
+                        headers={**_HEADERS, "Content-Disposition": f'attachment; filename="icloud-mcp-{name}.json"'})
 
     # -- security ------------------------------------------------------------------------------------------------------
     def row_action(action: str, rec: dict[str, Any], hidden: dict[str, str], label: str, danger: bool = False) -> str:

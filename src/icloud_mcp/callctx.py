@@ -3,6 +3,8 @@
 stage(): services name the step in progress ("IMAP SEARCH in Archive"), so a call that times out can say which step was slow.
 The tool wrapper hands each call a fresh holder; the event loop reads it when the timeout fires.
 
+opened(): services name the messages a call opened by their subjects, for its line in the log of reads (AUDIT_READS).
+
 retry_once_if_safe(): retry a call ONCE, and only when all of these hold:
   * the failure is the connection, not the request (a dead socket, a dropped TLS session, a timeout);
   * the connection was a reused one from a pool (a brand-new connection that fails is a real failure);
@@ -33,6 +35,12 @@ def stage(text: str) -> None:
     holder = getattr(_call, "holder", None)
     if holder is not None:
         holder["stage"] = text
+
+
+def opened(*subjects: str | None) -> None:
+    holder = getattr(_call, "holder", None)
+    if holder is not None:
+        holder.setdefault("subjects", []).extend(x or "(no subject)" for x in subjects)
 
 
 class CallState(threading.local):

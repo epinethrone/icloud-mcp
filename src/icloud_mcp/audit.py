@@ -3,7 +3,8 @@
 Every write an agent makes through a tool, every approval and discard on the dashboard, every owner sign-in (and failed
 attempt), new and removed passkeys, signed-out apps and changed settings land here as one JSON line. It records names and
 addresses, never message bodies, passwords or tokens. The log lives in DATA_DIR/audit.jsonl (mode 600) and keeps
-AUDIT_KEEP_DAYS days (90 by default).
+AUDIT_KEEP_DAYS days (90 by default). With AUDIT_READS=true a second log of the same kind, DATA_DIR/reads.jsonl, gets one line for
+each tool call that only reads: where an agent looked, what it asked for and the subjects of the messages it opened, never their text.
 
 Each entry carries the hash of the entry before it, so a line changed or removed after it was written breaks the chain, and
 the dashboard says so. That is tamper evidence for the file, not a defence against someone who can rewrite the whole file:
@@ -23,6 +24,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 FILE = "audit.jsonl"
+READS_FILE = "reads.jsonl"    # apart from FILE: there are many reads, and FILE is read in full for every page that shows it
 _GENESIS = "0" * 64
 _MAX_TEXT = 200          # longest single value kept in an entry (a subject, an event title)
 
@@ -45,8 +47,10 @@ def _digest(prev: str, entry: dict[str, Any]) -> str:
 class AuditLog:
     """Append-only, one process. `record` never raises: a full disk must not turn into a failed send or a failed sign-in."""
 
-    def __init__(self, data_dir: str, keep_days: int = 90, enabled: bool = True):
-        self.path = Path(data_dir) / FILE
+    reads: AuditLog | None = None        # AUDIT_READS: the log of what agents searched and read (set in create_server)
+
+    def __init__(self, data_dir: str, keep_days: int = 90, enabled: bool = True, file: str = FILE):
+        self.path = Path(data_dir) / file
         self.keep_days = max(1, keep_days)
         self.enabled = enabled
         self._lock = threading.Lock()
@@ -97,6 +101,8 @@ class AuditLog:
     def _prune(self) -> None:
         """Drop entries older than keep_days. The first kept entry still names the hash of the one before it; verify() starts there."""
         self._pruned_at = time.time()
+        if self.reads is not None and not self.reads.enabled:     # turned off again: nothing writes there now, but its old lines still go
+            self.reads._prune()
         cutoff = time.time() - self.keep_days * 86400
         try:
             lines = self._lines()

@@ -28,7 +28,7 @@ from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
 from . import callctx
 from .approvals import register_outbox_routes
-from .audit import AuditLog
+from .audit import READS_FILE, AuditLog
 from .auth import SCOPE, OwnerOAuthProvider, register_routes
 from .bridge import BridgeError, MacBridge, build_bridge_app, ensure_tls, start_bridge_listener
 from .cal import CalendarError, CalendarService, get_tz, too_frequent
@@ -37,7 +37,7 @@ from .outbox import Outbox
 from .config import Settings
 from .contacts import ContactsError, ContactsService
 from .instructions import build_instructions, read_agent_notes
-from .safety import clean_deep, configure_screen, confirm_problem, stats as safety_stats, warnings_for
+from .safety import clean, clean_deep, configure_screen, confirm_problem, stats as safety_stats, warnings_for
 from .safety import confirm_token as make_confirm_token
 from .safety import compact
 from .bridge import OPS
@@ -199,6 +199,14 @@ _PAST = {"send": "sent", "reply": "replied to", "forward": "forwarded", "mark": 
 _AUDIT_LABELS = ("summary", "title", "subject", "name", "path", "list_name")
 _AUDIT_KEEP = ("folder", "destination", "calendar", "to_calendar", "new_name", "to", "response", "action", "uid", "id")
 _AUDIT_ADDRS = ("to", "cc", "bcc", "attendees", "add_attendees", "remove_attendees", "handle")
+# AUDIT_READS: the parameters a line about a tool that only reads may show, and how. A parameter not named here is never recorded.
+_READ_PAST = {"get": "read", "search": "searched", "list": "listed", "find": "looked up", "extract": "read", "export": "exported"}
+_READ_WHERE = ("folder", "calendar", "list_name")
+_READ_ASKED = {"query": "“{}”", "text": "text “{}”", "subject": "subject “{}”", "from_address": "from “{}”", "to_address": "to “{}”",
+               "keyword": "“{}”", "place": "place “{}”", "person": "person “{}”", "tag": "“{}”", "activity": "“{}”", "metric": "{}",
+               "chat_id": "with {}", "date": "{}", "start": "from {}", "after": "after {}", "since": "since {}", "before": "before {}",
+               "end": "until {}", "days": "{} days", "since_hours": "last {} hours"}
+_READ_IDS = ("uid", "uids", "index", "id", "attachment_id", "photo_id", "album_id", "list_id")
 
 
 def _caller() -> tuple[str, str]:
@@ -224,9 +232,48 @@ def _addresses(v: Any) -> list[str]:
     return out
 
 
-def _audit_call(name: str, kwargs: dict[str, Any], ok: bool, out: Any = None, error: str = "") -> None:
+def _audit_read(name: str, kwargs: dict[str, Any], ok: bool, error: str, subjects: list[str]) -> None:
+    """One line for a tool that only reads: who, which tool, where it looked, what it asked for and the subjects of the messages it
+    opened. Nothing else that came back is kept."""
+    area, _, rest = name.partition("_")
+    if _audit is None or _audit.reads is None or not _audit.reads.enabled or area == "icloud":     # icloud_: the clock and the diagnostics
+        return
+    verb, _, noun = rest.partition("_")
+    details = {k: v for k in (*_READ_WHERE, "path", *_READ_ASKED, *_READ_IDS) if isinstance(v := kwargs.get(k), (str, int, list)) and v not in ("", [])}
+    if name == "mail_list_changes":
+        details.pop("since", None)              # there it is an opaque token, not a date
+    if area == "maps":
+        details, error = {}, ""                 # addresses and positions, often the owner's own; the error quotes them
+    if kwargs.get("all_folders"):
+        details.pop("folder", None)
+        where = " in all folders"
+    else:
+        where = next((f" in {details[k]}" for k in _READ_WHERE if k in details), "")
+    if "path" in details:
+        where = f" in “{details['path']}”" if verb == "search" else f" “{details['path']}”"
+    asked = [form.format(details[k]) for k, form in _READ_ASKED.items() if k in details]
+    uids = details.get("uids", details.get("uid")) if area == "mail" else None
+    number = "" if uids is None else "uid " + (", ".join(map(str, uids)) if isinstance(uids, list) else str(uids))
+    if subjects:
+        subjects = details["subjects"] = list(dict.fromkeys(clean(x) for x in subjects))
+        number = f" ({number})" if number and not isinstance(uids, list) else ""
+        asked.append(", ".join(f"“{x}”" for x in subjects[:5]) + (f" and {len(subjects) - 5} more" if len(subjects) > 5 else "") + number)
+    elif number:
+        asked.append(number)
+    what = noun.replace("_", " ")
+    if area.rstrip("s") not in what:            # "Read health day", "Listed notes folders": the noun alone does not say which app
+        what = f"{'iMessage' if area == 'imessage' else area} {what}"
+    summary = f"{_READ_PAST.get(verb, verb)} {what}{where}" + (f": {', '.join(asked)}" if asked else "")
+    who, cid = _caller()
+    _audit.reads.record(f"read.{area}", actor=who, via=cid, ok=ok, summary=summary[0].upper() + summary[1:] if ok else f"Tried: {summary}",
+                        tool=name, error=error[:200] if error else None, **details)
+
+
+def _audit_call(name: str, kwargs: dict[str, Any], ok: bool, out: Any = None, error: str = "", subjects: list[str] | None = None) -> None:
     """One line in the activity log for a tool that changes something: who, which tool, the target, never a body or a password."""
-    if _audit is None or name not in _WRITE_TOOLS:
+    if name not in _WRITE_TOOLS:
+        return _audit_read(name, kwargs, ok, error, subjects or [])
+    if _audit is None:
         return
     area, _, rest = name.partition("_")
     verb, _, noun = rest.partition("_")
@@ -319,7 +366,7 @@ def _guard(fn=None, *, lane: str = "main"):
             call = functools.partial(run, holder, *args, **kwargs)
             pool = _mac_executor if lane == "mac" else _executor
             out = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(pool, call), timeout=_tool_timeout)
-            _audit_call(name, kwargs, True, out)
+            _audit_call(name, kwargs, True, out, subjects=holder.get("subjects"))
             return out
         except asyncio.TimeoutError as e:
             _audit_call(name, kwargs, False, error="timed out; it may still have completed")
@@ -501,6 +548,7 @@ def create_server(s: Settings) -> tuple[MCPServer, OwnerOAuthProvider | None]:
         return mcp, None
     provider = OwnerOAuthProvider(s)
     _audit = AuditLog(s.data_dir, s.audit_keep_days, enabled=s.audit_log)
+    _audit.reads = AuditLog(s.data_dir, s.audit_keep_days, enabled=s.audit_log and s.audit_reads, file=READS_FILE)
     _audit_provider = provider
     provider.audit = _audit                     # the connect page records which apps were approved
     auth = AuthSettings(
