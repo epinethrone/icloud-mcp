@@ -46,7 +46,7 @@ from .approvals import flagged, sent_line, uncertain_notes
 from .auth import client_source
 from .audit import AuditLog
 from .config import Settings, owner_password_problem
-from .mail import SendUnknown
+from .mail import DraftGone, SendUnknown
 
 log = logging.getLogger(__name__)
 
@@ -171,15 +171,20 @@ class ApprovalSource:
         """What the owner should know about sends that were interrupted."""
         return []
 
+    def tidy(self) -> list[str]:
+        """Drop what the owner already dealt with elsewhere; returns the titles. Called while a page is open."""
+        return []
+
     def contexts(self, items: list[Any], prune: bool = True) -> dict[str, Any]:
         """prune=True only with the whole queue: it forgets what is kept for requests not in items."""
         return {}
 
     def release(self, q: Any) -> str:
-        """Do it; return a one-line result for the page. Raises on failure (and puts the item back, except after SendUnknown)."""
+        """Do it; return a one-line result for the page. Raises on failure (and puts the item back, except after SendUnknown and DraftGone)."""
         raise NotImplementedError
 
-    def discard(self, q: Any) -> None:
+    def discard(self, q: Any) -> str | None:
+        """Drop it; may return one more line for the page."""
         raise NotImplementedError
 
 
@@ -195,6 +200,9 @@ class MailApprovals(ApprovalSource):
     def uncertain(self):
         return uncertain_notes(self.mail)
 
+    def tidy(self):
+        return self.mail.drop_dealt_with()
+
     def contexts(self, items, prune=True):
         return self.mail.approval_contexts(items, prune=prune) if items else {}
 
@@ -208,6 +216,8 @@ class MailApprovals(ApprovalSource):
             warnings.append("A recipient's address was added to a contact by an agent, not by you: "
                             + ", ".join(d["agent_added_recipients"]))
         notes = []
+        if d.get("draft"):
+            notes.append("A copy is in your Drafts. Sending or discarding this moves that copy to Trash.")
         if orig := d.get("original"):
             frm = ", ".join(f"{a.get('name', '')} <{a.get('email', '')}>".strip() for a in orig.get("from") or [] if isinstance(a, dict))
             notes.append("In reply to: " + ("(the original message could not be read)" if orig.get("unavailable")
@@ -222,7 +232,7 @@ class MailApprovals(ApprovalSource):
         return f"Sent {sent_line(self.mail.release(q.id))}"
 
     def discard(self, q):
-        self.mail.outbox.claim(q.id)
+        return self.mail.discard(q.id)
 
 
 _AGENT_HINT = "Run icloud_check_health to see which service is failing."
@@ -473,6 +483,13 @@ class Dashboard:
     # -- helpers ---------------------------------------------------------------------------
     def waiting(self) -> int:
         return sum(len(src.pending()) for src in self.sources.values())
+
+    def tidy(self) -> None:
+        """Drop requests the owner already dealt with elsewhere. Blocking (it may read the mailbox): only the poll of an open page calls it."""
+        for src in self.sources.values():
+            for title in src.tidy():
+                self.audit.record("approval.cancelled", actor="server", kind=src.kind,
+                                  summary=f"Removed “{title}” from the waiting requests: its draft was sent, changed or deleted in Mail")
 
     def fingerprint(self) -> tuple[int, str]:
         """How many requests wait, and a value that changes when any of them arrives, leaves or changes (state.json)."""
@@ -734,6 +751,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         arrives, leaves or changes. Asking does not keep the session alive (dashboard.js sends the x-live header)."""
         if signed_in(request) is None:
             return JSONResponse({"error": "signed out"}, status_code=401, headers=_HEADERS)
+        await asyncio.to_thread(d.tidy)
         n, fingerprint = await asyncio.to_thread(d.fingerprint)
         return JSONResponse({"waiting": n, "v": fingerprint}, headers=_HEADERS)
 
@@ -1102,19 +1120,20 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         v = await asyncio.to_thread(src.describe, q, ctx.get(q.id))
         who = {"actor": "owner", "via": rec.get("via", "")}
         if action == "discard":
-            await asyncio.to_thread(src.discard, q)
+            extra = await asyncio.to_thread(src.discard, q)
             audit.record("approval.discarded", **who, summary=f"Discarded {v['badge'].lower()} “{v['title']}”", kind=src.kind)
-            return done("Discarded. Nothing was sent.")
+            return done("Discarded. Nothing was sent." + (f" {extra}" if extra else ""))
         if v["needs_override"] and str(form.get("override", "")) != "1":
             return await failed("Not sent: tick the box under the warning if you still want it sent.", 422)
         try:
             note = await asyncio.to_thread(src.release, q)
-        except Exception as e:  # noqa: BLE001  -- release() puts the item back unless it may have gone out; the owner can retry or discard
+        except Exception as e:  # noqa: BLE001  -- release() puts the item back unless it may have gone out or its draft was dealt with; the owner can retry or discard
             log.warning("Release of %s %s failed: %s", src.kind, q.id, e)
             unknown = isinstance(e, SendUnknown)
             audit.record("approval.failed", **who, ok=False, kind=src.kind,
                          summary=("Got no clear answer while sending" if unknown else "Could not send") + f" {v['badge'].lower()} “{v['title']}”")
-            return await failed(("" if unknown else "Not sent (still waiting): ") + for_owner(str(e)), 502)
+            lead = {SendUnknown: "", DraftGone: "Not sent: "}.get(type(e), "Not sent (still waiting): ")
+            return await failed(lead + for_owner(str(e)), 502)
         audit.record("approval.sent", **who, summary=f"Approved {v['badge'].lower()} “{v['title']}”", kind=src.kind,
                      recipients=[val for k, val in v["rows"] if k in ("To", "Guests", "Will be delivered to")])
         return done(note)

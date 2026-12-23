@@ -116,7 +116,7 @@ def test_a_normal_send_leaves_no_note(mail, monkeypatch):
 def test_a_server_that_stops_during_a_send_says_so_when_it_starts(mail, monkeypatch):
     class Stopped(BaseException):
         pass
-    monkeypatch.setattr(MailService, "_smtp_send", lambda self, m, rc: (_ for _ in ()).throw(Stopped()))
+    monkeypatch.setattr(MailService, "_smtp_send", lambda self, m, rc, before=None: (_ for _ in ()).throw(Stopped()))
     qid = queue(mail)
     with pytest.raises(Stopped):
         mail.release(qid)
@@ -229,7 +229,7 @@ def test_nothing_changes_when_the_queue_cannot_be_saved(mail, monkeypatch, full_
 
 def test_a_send_that_worked_is_reported_even_if_the_queue_cannot_be_saved(mail, monkeypatch, full_disk):
     qid = queue(mail)
-    monkeypatch.setattr(MailService, "_smtp_send", lambda self, m, rc: full_disk() or {})
+    monkeypatch.setattr(MailService, "_smtp_send", lambda self, m, rc, before=None: full_disk() or {})
     assert mail.release(qid)["status"] == "sent" and mail.outbox.pending() == [] and mail.outbox.uncertain() == []
     assert Outbox(mail.s.data_dir, 3600, 5).pending() == []                # after a restart it is not offered again either
 

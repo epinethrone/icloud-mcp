@@ -233,6 +233,7 @@ class Settings:
     dashboard_session_minutes: int = 30  # DASHBOARD_SESSION_MINUTES: a dashboard session ends after this long without use
     audit_log: bool = True        # AUDIT_LOG: record writes, approvals and sign-ins in DATA_DIR/audit.jsonl
     audit_keep_days: int = 90     # AUDIT_KEEP_DAYS: how long activity entries are kept
+    draft_while_waiting: bool = False  # DRAFT_WHILE_WAITING: mail waiting for approval is also in Drafts, and the two are kept in step
     invites_require_approval: bool = False  # ALLOW_CALENDAR_INVITES=approve: such writes wait for the owner on the dashboard
     dashboard_settings: str = "edit"        # DASHBOARD_SETTINGS: edit | view (shown, not changeable) | off (settings.json ignored)
     settings_active: tuple[str, ...] = ()   # which settings come from DATA_DIR/settings.json (names only)
@@ -298,6 +299,7 @@ class Settings:
             require_approval=_bool("SEND_REQUIRES_APPROVAL", True),
             outbox_ttl=_int("OUTBOX_TTL_SECONDS", 24 * 3600),
             outbox_max=_int("OUTBOX_MAX", 20),
+            draft_while_waiting=_bool("DRAFT_WHILE_WAITING", False),
             allow_calendar_invites=_bool("ALLOW_CALENDAR_INVITES", False) or _str("ALLOW_CALENDAR_INVITES").lower() == "approve",
             public_url=_str("MCP_PUBLIC_URL").rstrip("/"),
             owner_password=overrides.get("owner_password") or _str("MCP_OWNER_PASSWORD"),

@@ -25,6 +25,10 @@ log = logging.getLogger(__name__)
 UNCERTAIN_KEEP_SECONDS = 3 * 86400      # how long the owner is told that a message may or may not have gone out
 
 
+class OutboxGone(Exception):
+    """The entry to replace is no longer waiting: the owner approved or discarded it a moment ago."""
+
+
 class OutboxFull(Exception):
     pass
 
@@ -39,18 +43,20 @@ class QueuedMessage:
     followup: dict[str, Any] | None   # e.g. {"folder": "INBOX", "uid": 7, "flag": "\\Answered"} applied after a successful send
     sha256: str
     key: str | None = None            # what the message was made from (e.g. one saved draft), so asking again finds this entry
+    draft: dict[str, Any] | None = None   # {"folder", "uid", "uidvalidity"} of the copy saved in Drafts for this entry (DRAFT_WHILE_WAITING)
 
     def to_json(self) -> dict[str, Any]:
         return {"id": self.id, "created_at": self.created_at, "expires_at": self.expires_at,
                 "raw": base64.b64encode(self.raw).decode(), "recipients": self.recipients,
-                "followup": self.followup, "sha256": self.sha256, **({"key": self.key} if self.key else {})}
+                "followup": self.followup, "sha256": self.sha256, **({"key": self.key} if self.key else {}),
+                **({"draft": self.draft} if self.draft else {})}
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> "QueuedMessage":
         raw = base64.b64decode(d["raw"])
         if hashlib.sha256(raw).hexdigest() != d["sha256"]:
             raise ValueError("outbox entry failed its integrity check")
-        return cls(d["id"], d["created_at"], d["expires_at"], raw, list(d["recipients"]), d.get("followup"), d["sha256"], d.get("key"))
+        return cls(d["id"], d["created_at"], d["expires_at"], raw, list(d["recipients"]), d.get("followup"), d["sha256"], d.get("key"), d.get("draft"))
 
 
 class Outbox:
@@ -60,7 +66,7 @@ class Outbox:
         self._lock = threading.RLock()
         self._items: dict[str, QueuedMessage] = {}
         self._uncertain: dict[str, dict[str, Any]] = {}     # sends begun and not known to have ended, on disk before anything leaves
-        self._sending: set[str] = set()                      # those under way in this process: not uncertain yet
+        self._sending: dict[str, QueuedMessage] = {}         # those under way in this process: not uncertain yet
         self._load()
 
     # -- persistence ---------------------------------------------------------
@@ -126,7 +132,7 @@ class Outbox:
     def _change(self) -> Iterator[None]:
         """Change the queue and save it, or, when it cannot be saved, leave it as it was."""
         with self._lock:
-            before = dict(self._items), dict(self._uncertain), set(self._sending)
+            before = dict(self._items), dict(self._uncertain), dict(self._sending)
             try:
                 yield
                 self._save()
@@ -141,24 +147,46 @@ class Outbox:
 
     # -- operations ------------------------------------------------------------
     def add(self, raw: bytes, recipients: list[str], followup: dict[str, Any] | None = None, key: str | None = None,
-            approval_page: str = "the dashboard's Approvals page (/outbox when the dashboard is off)") -> QueuedMessage:
+            approval_page: str = "the dashboard's Approvals page (/outbox when the dashboard is off)",
+            draft: dict[str, Any] | None = None, replaces: str | None = None) -> QueuedMessage:
         """Queue a message, or return the entry already waiting for the same bytes or the same key. A key names what the message
-        was built from (one saved draft), for when rebuilding it gives different bytes (a fresh Date or Message-ID)."""
+        was built from (one saved draft), for when rebuilding it gives different bytes (a fresh Date or Message-ID).
+        replaces: the id of a waiting entry this one takes the place of, in one step, so there is never a moment with both or
+        neither."""
         with self._lock:
             self._prune()
             sha = hashlib.sha256(raw).hexdigest()
             same = next((q for q in self._items.values() if q.sha256 == sha or (key is not None and q.key == key)), None)
             if same is not None:                 # the same message is already waiting: one entry, not two
                 return same
+            if replaces is None:
+                self.check_room(approval_page)
+            elif replaces not in self._items:
+                raise OutboxGone(replaces)
+            now = time.time()
+            q = QueuedMessage(secrets.token_urlsafe(12), now, now + self.ttl, raw, recipients, followup, sha, key, draft)
+            with self._change():
+                self._items.pop(replaces, None)
+                self._items[q.id] = q
+            return q
+
+    def check_room(self, approval_page: str = "the dashboard's Approvals page (/outbox when the dashboard is off)") -> None:
+        with self._lock:
+            self._prune()
             if len(self._items) >= self.max_items:
                 raise OutboxFull(f"{len(self._items)} messages are already waiting for owner approval (OUTBOX_MAX={self.max_items}). "
                                  "Nothing was queued. Do not retry: tell the owner to review the queue on "
                                  f"{approval_page}, where they can send or discard what is waiting.")
-            now = time.time()
-            q = QueuedMessage(secrets.token_urlsafe(12), now, now + self.ttl, raw, recipients, followup, sha, key)
-            with self._change():
-                self._items[q.id] = q
-            return q
+
+    def by_draft(self, folder: str, uidvalidity: int | None, uid: int) -> QueuedMessage | None:
+        """The entry whose copy in Drafts this is: waiting, or being sent at this moment (see is_sending)."""
+        want = {"folder": folder, "uid": uid, "uidvalidity": uidvalidity}
+        with self._lock:
+            return next((q for q in [*self.pending(), *self._sending.values()] if q.draft == want), None)
+
+    def is_sending(self, item_id: str) -> bool:
+        with self._lock:
+            return item_id in self._sending
 
     def pending(self) -> list[QueuedMessage]:
         with self._lock:
@@ -187,19 +215,19 @@ class Outbox:
             with self._change():
                 del self._items[item_id]
                 self._uncertain[q.id] = note
-                self._sending.add(q.id)
+                self._sending[q.id] = q
             return q
 
     def sent(self, q: QueuedMessage) -> None:
         with self._lock:
-            self._sending.discard(q.id)
+            self._sending.pop(q.id, None)
             if self._uncertain.pop(q.id, None) is not None:
                 self._save_later()
 
     def unsure(self, q: QueuedMessage) -> None:
         """The connection was lost at a point where the mail server may have accepted the message: the note stays."""
         with self._lock:
-            self._sending.discard(q.id)
+            self._sending.pop(q.id, None)
 
     def uncertain(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -209,7 +237,7 @@ class Outbox:
     def restore(self, q: QueuedMessage) -> None:
         """Put a claimed item back (used when the send itself failed, so the owner can retry)."""
         with self._lock:
-            self._sending.discard(q.id)
+            self._sending.pop(q.id, None)
             self._uncertain.pop(q.id, None)
             self._items[q.id] = q
             self._save_later()

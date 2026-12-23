@@ -60,6 +60,8 @@ class FakeIMAP:
     def fetch(self, uids, items):
         out = {}
         for u in uids:
+            if (self.cur, u) not in self.msgs:          # a real server leaves out what is not there
+                continue
             raw, flags = self.msgs[(self.cur, u)]
             out[u] = {b"BODY[]": raw, b"FLAGS": flags, b"INTERNALDATE": None, b"BODY[HEADER.FIELDS (SUBJECT)]": raw.split(b"\r\n\r\n")[0]}
         return out
@@ -111,7 +113,7 @@ def env(tmp_path, monkeypatch):
     imap = FakeIMAP()
     sent = []
     monkeypatch.setattr(MailService, "imap", lambda self, **kw: contextlib.nullcontext(imap))
-    monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, rcpts: sent.append((msg, rcpts)) or {})
+    monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, rcpts, before=None: (before and before(), sent.append((msg, rcpts)), {})[2])
     return svc, imap, sent
 
 

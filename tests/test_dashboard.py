@@ -38,7 +38,7 @@ def web(tmp_path, monkeypatch):
 
         monkeypatch.setattr(MailService, "imap", fake_imap)
         monkeypatch.setattr(MailService, "resolve_folder", lambda self, c, name: {"sent": "Sent Messages", "drafts": "Drafts"}.get(name.lower(), name))
-        monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, rcpts: sent.append((msg, list(rcpts))) or {})
+        monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, rcpts, before=None: (before and before(), sent.append((msg, list(rcpts))), {})[2])
         mcp, provider = create_server(s)
         return build_app(s, mcp), mcp, provider, sent
     return make

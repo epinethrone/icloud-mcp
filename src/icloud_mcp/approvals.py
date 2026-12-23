@@ -26,7 +26,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from .auth import OwnerOAuthProvider, client_source
 from .config import Settings
-from .mail import MailService, SendUnknown
+from .mail import DraftGone, MailService, SendUnknown
 
 log = logging.getLogger(__name__)
 
@@ -118,6 +118,9 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
         mcp.custom_route("/outbox/act", methods=["POST"])(to_dashboard)
         return
     login = _login_form
+
+    def _discard(kind: str, item_id: str) -> None:
+        mail.discard(item_id) if kind == "mail" else outboxes[kind].claim(item_id)
     key = secrets.token_bytes(32)  # per-process: buttons issued before a restart simply stop working
     outboxes = {k: o for k, o in (("mail", mail.outbox if mail is not None else None), ("imessage", imessage_outbox)) if o is not None}
 
@@ -240,7 +243,7 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
                              '<p><a href="/outbox">Back</a></p></div>', 403)
             def claim_all() -> None:
                 for x in shown:
-                    box.claim(x.id)
+                    _discard(kind, x.id)
             await asyncio.to_thread(claim_all)
             log.info("Owner discarded all %d queued %s messages", len(shown), kind)
             if audit is not None:
@@ -255,7 +258,7 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
             return _page("Outgoing message approval", '<div class="card"><p class="err">Invalid request. Re-enter the owner password.</p>'
                          '<p><a href="/outbox">Back</a></p></div>', 403)
         if action == "discard":
-            await asyncio.to_thread(box.claim, q.id)
+            await asyncio.to_thread(_discard, kind, q.id)
             log.info("Owner discarded queued message %s", q.id)
             if audit is not None:
                 audit.record("approval.discarded", actor="owner", via="password (/outbox)", summary=f"Discarded a queued {kind} message", kind=kind)
@@ -269,9 +272,9 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
         try:
             result = (await asyncio.to_thread(imessage.release, box, q.id) if kind == "imessage"
                       else await asyncio.to_thread(mail.release, q.id))
-        except Exception as e:  # noqa: BLE001  -- release() re-queues unless the message may have gone out, so the owner can retry or discard
+        except Exception as e:  # noqa: BLE001  -- release() re-queues unless the message may have gone out or its draft was dealt with, so the owner can retry or discard
             log.warning("Release of %s failed: %s", q.id, e)
-            lead = "" if isinstance(e, SendUnknown) else "Not sent (still queued): "
+            lead = {SendUnknown: "", DraftGone: "Not sent: "}.get(type(e), "Not sent (still queued): ")
             return await asyncio.to_thread(_queue_page, f'<p class="err">{lead}{html.escape(str(e))}</p>')
         log.info("Owner approved queued %s %s", kind, q.id)
         if audit is not None:
