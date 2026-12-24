@@ -77,15 +77,41 @@ def _row(label: str, value: str) -> str:
     return f"<tr><th>{html.escape(label)}</th><td>{html.escape(value) if value else '<span class=muted>(none)</span>'}</td></tr>" if value or label in ("Cc", "Bcc") else ""
 
 
-def flagged(d: dict[str, Any]) -> str:
-    """The warnings the original message carried: a reply to a message that tried to steer an agent needs a deliberate yes."""
+HTML_PART_WARNING = ("This email also has an HTML part, and most mail apps show that part instead of the plain text. "
+                     "Read both parts shown for this email before approving: they can say different things.")
+
+
+def approval_warnings(d: dict[str, Any]) -> list[str]:
+    """Everything about a queued email that needs a deliberate yes: warnings the original carried, recipients an
+    agent added, and an HTML part the plain text alone would not reveal."""
     found = list((d.get("original") or {}).get("safety_warnings") or [])
     if d.get("agent_added_recipients"):
         found.append("A recipient's address was added to a contact by an agent, not by you.")
+    if d.get("body_html"):
+        found.append(HTML_PART_WARNING)
+    return found
+
+
+def flagged(d: dict[str, Any]) -> str:
+    found = approval_warnings(d)
     if not found:
         return ""
-    return ('<p class="warn">The message this answers looked like an attempt to steer the agent:</p><ul>'
+    return ('<p class="warn">Check this before approving:</p><ul>'
             + "".join(f"<li>{html.escape(w)}</li>" for w in found) + "</ul>")
+
+
+def _preview(text: str) -> str:
+    return text if len(text) <= _BODY_PREVIEW else text[:_BODY_PREVIEW] + "\n\n[... preview truncated; the full message is sent]"
+
+
+def mail_parts_text(d: dict[str, Any]) -> str:
+    """Both body parts as one plain-text block for a page that shows a single message text (the dashboard).
+    The HTML part is shown as its visible text and as its source, so nothing in it stays hidden."""
+    if not d.get("body_html"):
+        return _preview(d["body"])
+    return ("PLAIN-TEXT PART\n" + _preview(d["body"])
+            + "\n\nHTML PART — what most recipients will see (visible text)\n" + _preview(d.get("body_html_text") or "")
+            + "\n\nHTML SOURCE, exactly as it will be sent\n" + _preview(d["body_html"]))
 
 
 def sent_line(result: dict[str, Any]) -> str:
@@ -189,7 +215,15 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
             d = mail.describe_queued(q, contexts.get(q.id))
             atts = "".join(f"<li>{html.escape(str(a.get('filename')))} ({html.escape(str(a.get('content_type')))}, {a.get('size')} bytes)</li>"
                            for a in d["attachments"]) or ""
-            body = d["body"] if len(d["body"]) <= _BODY_PREVIEW else d["body"][:_BODY_PREVIEW] + "\n\n[... preview truncated; the full message is sent]"
+            if d.get("body_html"):
+                body = (f'<h2>Plain-text part</h2><pre>{html.escape(_preview(d["body"]))}</pre>'
+                        f'<h2>HTML part — what most recipients will see</h2>'
+                        f'<p class="muted">The visible text of the HTML part, then its source exactly as it will be sent. '
+                        f'Links, hidden text and anything else in the HTML are in the source.</p>'
+                        f'<pre>{html.escape(_preview(d.get("body_html_text") or ""))}</pre>'
+                        f'<h2>HTML source, exactly as it will be sent</h2><pre>{html.escape(_preview(d["body_html"]))}</pre>')
+            else:
+                body = f'<pre>{html.escape(_preview(d["body"]))}</pre>'
             flagged = _flagged(d)
             forms = _buttons(kind, q, exp, "Approve and send", override=bool(flagged))
             context = _context_rows(d)
@@ -197,7 +231,7 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
 {_row('From', d['from'])}{_row('To', d['to'])}{_row('Cc', d['cc'])}{_row('Bcc', d['bcc'])}
 {_row('Will be delivered to', ', '.join(d['envelope_recipients']))}{context}
 </table>{('<p class=warn>Attachments:</p><ul>' + atts + '</ul>') if atts else ''}{flagged}
-<pre>{html.escape(body)}</pre><p class="muted">Expires in about {mins} min. Approve only if you asked your agent to send this.</p>{forms}</div>""")
+{body}<p class="muted">Expires in about {mins} min. Approve only if you asked your agent to send this.</p>{forms}</div>""")
         if not items:
             parts.append('<div class="card"><p>Nothing is waiting.</p></div>')
         return _page("Outgoing message approval", "".join(parts))
@@ -263,9 +297,9 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
         if kind == "mail" and str(form.get("override", "")) != "1":
             d = await asyncio.to_thread(mail.describe_queued, q)          # the page's own source: the memo, else a fresh read
             if _flagged(d):
-                log.info("Approval of %s refused without the override: the original carried safety warnings", q.id)
-                return await asyncio.to_thread(_queue_page, '<p class="err">Not sent: this message answers one that looked like an '
-                                               'attempt to steer the agent. Tick the box under it if you still want it sent.</p>')
+                log.info("Approval of %s refused without the override: it carries approval warnings", q.id)
+                return await asyncio.to_thread(_queue_page, '<p class="err">Not sent: this message carries a warning above. '
+                                               'Read it, then tick the box under it if you still want it sent.</p>')
         try:
             result = (await asyncio.to_thread(imessage.release, box, q.id) if kind == "imessage"
                       else await asyncio.to_thread(mail.release, q.id))

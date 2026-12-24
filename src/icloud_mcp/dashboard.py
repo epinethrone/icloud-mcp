@@ -42,7 +42,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import passkeys as P
-from .approvals import flagged, sent_line, uncertain_notes
+from .approvals import approval_warnings, flagged, mail_parts_text, sent_line, uncertain_notes
 from .auth import client_source
 from .audit import AuditLog
 from .config import Settings, owner_password_problem
@@ -53,7 +53,6 @@ log = logging.getLogger(__name__)
 SESSIONS_FILE = "sessions.json"
 _ABSOLUTE = 12 * 3600          # a session never lasts longer than this
 _STEP_UP = 300                 # seconds a sign-in counts as recent for sensitive steps
-_BODY_PREVIEW = 20000
 _STATIC = Path(__file__).parent / "static"
 
 _HEADERS = {
@@ -200,13 +199,14 @@ class MailApprovals(ApprovalSource):
 
     def describe(self, q, context=None):
         d = self.mail.describe_queued(q, context)
-        body = d["body"] if len(d["body"]) <= _BODY_PREVIEW else d["body"][:_BODY_PREVIEW] + "\n\n[... preview truncated; the full message is sent]"
+        body = mail_parts_text(d)
         rows = [("From", d["from"]), ("To", d["to"]), ("Cc", d["cc"]), ("Bcc", d["bcc"]),
                 ("Will be delivered to", ", ".join(d["envelope_recipients"]))]
-        warnings = list((d.get("original") or {}).get("safety_warnings") or [])
+        warnings = approval_warnings(d)
         if d.get("agent_added_recipients"):
-            warnings.append("A recipient's address was added to a contact by an agent, not by you: "
-                            + ", ".join(d["agent_added_recipients"]))
+            warnings = [w if "added to a contact" not in w else
+                        "A recipient's address was added to a contact by an agent, not by you: "
+                        + ", ".join(d["agent_added_recipients"]) for w in warnings]
         notes = []
         if orig := d.get("original"):
             frm = ", ".join(f"{a.get('name', '')} <{a.get('email', '')}>".strip() for a in orig.get("from") or [] if isinstance(a, dict))
