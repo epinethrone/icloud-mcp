@@ -12,6 +12,7 @@ import pytest
 from icloud_mcp import server
 from icloud_mcp.audit import AuditLog
 from icloud_mcp.config import Settings
+from icloud_mcp.keepalive import TICKER
 from icloud_mcp.mail import MailError, MailService
 from test_dashboard import client, signed_in, web  # noqa: F401  (the fixture)
 from test_partial_fetch import SectionIMAP, rich_message
@@ -149,13 +150,16 @@ def test_no_read_tool_records_a_place_or_a_token_or_fails_on_an_odd_value(make, 
     assert chain["ok"] and chain["entries"] == 8 * sum(not t.name.startswith("icloud_") for t in reads)
 
 
-def test_old_lines_go_also_after_it_was_turned_off(tmp_path):
-    log = AuditLog(str(tmp_path), keep_days=1)
-    log.reads = AuditLog(str(tmp_path), keep_days=1, enabled=False, file="reads.jsonl")
-    now = time.time()
-    (tmp_path / "reads.jsonl").write_text("".join(json.dumps({"t": t, "action": "read.mail"}) + "\n" for t in (now - 3 * 86400, now)))
-    log.record("signin.passkey", actor="owner")
-    assert [e["t"] for e in log.reads.entries()] == [now]
+@pytest.mark.parametrize("env", [{"AUDIT_LOG": "false"}, {}, {"AUDIT_READS": "true"}], ids=["no log", "no reads", "both"])
+def test_old_lines_go_every_hour_also_when_nothing_is_recorded(make, tmp_path, env):
+    make(AUDIT_KEEP_DAYS="1", **env)
+    now, logs = time.time(), (server._audit, server._audit.reads)
+    for since, kept in ((3601, [now]), (3500, [now - 3 * 86400, now])):
+        for log in logs:
+            log.path.write_text("".join(json.dumps({"t": t, "action": "x"}) + "\n" for t in (now - 3 * 86400, now)))
+            log._pruned_at = now - since
+        TICKER.tick()
+        assert [[json.loads(x)["t"] for x in log.path.read_text().splitlines()] for log in logs] == [kept, kept]
 
 
 async def test_reads_have_their_own_filter_and_the_other_pages_do_not_change(web):  # noqa: F811

@@ -1,9 +1,12 @@
 """The activity log: append-only lines in a hash chain, pruned by age, never holding bodies or secrets."""
 import json
 import os
+import threading
 import time
 
-from icloud_mcp import server
+import pytest
+
+from icloud_mcp import audit, server
 from icloud_mcp.audit import AuditLog
 
 
@@ -35,6 +38,71 @@ def test_a_changed_or_removed_line_breaks_the_chain(tmp_path):
     assert a.verify()["ok"] is False
 
 
+def test_only_new_entries_are_walked_again(tmp_path, monkeypatch):
+    a = AuditLog(str(tmp_path))
+    for i in range(4):
+        a.record("tool.mail", actor="Claude", summary=str(i))
+    first = a.verify()
+    a.record("tool.mail", actor="Claude", summary="4")
+    walked, digest = [], audit._digest
+    monkeypatch.setattr(audit, "_digest", lambda prev, e: walked.append(e["summary"]) or digest(prev, e))
+    assert a.verify() == a.verify() == {**first, "entries": 5} and walked == ["4"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda lines: [lines[0], lines[1].replace('"1"', '"x"'), *lines[2:]], lambda lines: [lines[0], *lines[2:]], lambda lines: lines[2:],
+    lambda lines: lines[:2], lambda lines: [*lines, lines[-1]], lambda lines: [*lines[:-1], lines[-1][:-9]], lambda lines: [],
+], ids=["an entry changed", "one removed", "the oldest pruned", "the newest removed", "one repeated", "the last cut short", "emptied"])
+@pytest.mark.parametrize("newline", ["\n", ""], ids=["", "no newline at the end"])
+@pytest.mark.parametrize("then", ["nothing", "another entry", "a look and another entry"])
+def test_what_changed_after_it_was_walked_is_found_as_by_a_first_look(tmp_path, change, newline, then):
+    a, path = AuditLog(str(tmp_path)), tmp_path / "audit.jsonl"
+    for i in range(4):
+        a.record("tool.mail", actor="Claude", summary=str(i))
+    assert a.verify()["entries"] == 4
+    lines = change(path.read_text().splitlines())
+    path.write_text("\n".join(lines) + (newline if lines else ""))
+    if then == "a look and another entry":
+        a.verify()
+    if then != "nothing":
+        a.record("tool.mail", actor="Claude", summary="4")
+    assert a.verify() == AuditLog(str(tmp_path)).verify()
+
+
+@pytest.mark.parametrize("hide", [lambda b: b"\xef\xbb\xbf" + b, lambda b: b.decode().encode("utf-16"), lambda b: b.decode().encode("utf-32"),
+                                  lambda b: b.replace(b",", b",\r", 1)], ids=["a byte order mark", "UTF-16", "UTF-32", "a carriage return"])
+def test_an_entry_that_is_hidden_from_the_page_is_a_changed_one(tmp_path, hide):
+    a, path = AuditLog(str(tmp_path)), tmp_path / "audit.jsonl"
+    for i in range(3):
+        a.record("tool.mail", actor="Claude", summary=str(i))
+    lines = path.read_bytes().splitlines()
+    path.write_bytes(b"\n".join([lines[0], hide(lines[1]), lines[2]]) + b"\n")
+    assert [e["summary"] for e in a.entries()] == ["2", "0"]
+    assert a.verify()["ok"] is False and a.verify()["broken_at"] == 2
+
+
+def test_a_byte_that_is_no_text_does_not_break_the_page(tmp_path):
+    a, path = AuditLog(str(tmp_path)), tmp_path / "audit.jsonl"
+    for i in range(3):
+        a.record("tool.mail", actor="Claude", summary=str(i))
+    path.write_bytes(path.read_bytes().replace(b'"1"', b'"\xff"'))
+    assert [e["summary"] for e in a.entries()] == ["2", "\ufffd", "0"] and a.verify()["broken_at"] == 2
+
+
+def test_an_entry_that_is_being_written_is_not_a_changed_one(tmp_path):
+    a = AuditLog(str(tmp_path))
+    a.record("tool.mail", actor="Claude", summary="0")
+    whole, seen = a.path.read_bytes(), []
+    look = threading.Thread(target=lambda: seen.append(a.verify()))
+    with a._lock:                                                           # as record() holds it
+        a.path.write_bytes(whole + b'{"t":1,"act')
+        look.start()
+        look.join(0.3)
+        a.path.write_bytes(whole)
+    look.join(10)
+    assert seen[0]["ok"] is True and seen[0]["entries"] == 1
+
+
 def test_a_line_separator_in_a_text_does_not_look_like_a_changed_line(tmp_path):
     a = AuditLog(str(tmp_path), keep_days=1)
     summary = "Moved item “one\u2028two\u2029three\u0085four”"
@@ -56,6 +124,23 @@ def test_old_entries_are_pruned_and_the_rest_still_verifies(tmp_path, monkeypatc
     a.record("tool.mail", actor="Claude", summary="New")
     assert [e["summary"] for e in a.entries()] == ["New"]
     assert a.verify()["ok"] is True
+
+
+def test_an_entry_written_while_old_ones_are_dropped_is_kept(tmp_path, monkeypatch):
+    a, read = AuditLog(str(tmp_path), keep_days=1), AuditLog._lines
+    a.path.write_text(json.dumps({"t": 1, "action": "old"}) + "\n")
+    writer = threading.Thread(target=a.record, args=("tool.mail",), kwargs={"actor": "Claude"})
+
+    def meanwhile(self):
+        lines = read(self)
+        writer.start()
+        writer.join(0.3)
+        return lines
+    monkeypatch.setattr(AuditLog, "_lines", meanwhile)
+    a.prune_hourly()
+    monkeypatch.setattr(AuditLog, "_lines", read)
+    writer.join()
+    assert [e["action"] for e in a.entries()] == ["tool.mail"]
 
 
 def test_writing_never_raises(tmp_path):

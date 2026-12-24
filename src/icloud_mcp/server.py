@@ -33,6 +33,7 @@ from .auth import SCOPE, OwnerOAuthProvider, register_routes
 from .bridge import BridgeError, MacBridge, build_bridge_app, ensure_tls, start_bridge_listener
 from .cal import CalendarError, CalendarService, get_tz, too_frequent
 from .imessage import IMessageError, IMessageService
+from .keepalive import TICKER
 from .outbox import Outbox
 from .config import Settings
 from .contacts import ContactsError, ContactsService
@@ -549,6 +550,7 @@ def create_server(s: Settings) -> tuple[MCPServer, OwnerOAuthProvider | None]:
     provider = OwnerOAuthProvider(s)
     _audit = AuditLog(s.data_dir, s.audit_keep_days, enabled=s.audit_log)
     _audit.reads = AuditLog(s.data_dir, s.audit_keep_days, enabled=s.audit_log and s.audit_reads, file=READS_FILE)
+    TICKER.add(_audit.prune_hourly)
     _audit_provider = provider
     provider.audit = _audit                     # the connect page records which apps were approved
     auth = AuthSettings(

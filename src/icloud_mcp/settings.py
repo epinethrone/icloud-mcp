@@ -214,7 +214,8 @@ GROUPS: list[Group] = [
              help="Turn it off once you have a passkey.", loosens=_to_true, section="Sign-in"),
         Spec("DASHBOARD_SESSION_MINUTES", "Sign out after", "int", "Minutes without use.", default="30", min=5, max=720, unit_label="minutes", loosens=_higher, section="Sign-in"),
         Spec("AUDIT_LOG", "Keep an activity log", default="true", loosens=_to_false, section="Activity log"),
-        Spec("AUDIT_READS", "Also record what agents read", default="false", help="Where they looked, what they searched for and the subjects of messages they opened; never their text.",
+        Spec("AUDIT_READS", "Also record what agents read", default="false", help="Where they looked, what they asked for (search words, addresses, iMessage chats, people and places in Photos, Drive paths, "
+                  "which health figures and dates) and the subjects of messages they opened; never their text.",
              loosens=_to_false, section="Activity log"),
         Spec("AUDIT_KEEP_DAYS", "Keep activity for", "int", default="90", min=1, max=3650, unit_label="days", loosens=_lower, section="Activity log"),
     ], summary=lambda v: ("Password sign-in on" if _on(v("OWNER_PASSWORD_LOGIN")) else "Passkey only")
