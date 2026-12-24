@@ -8,7 +8,8 @@ Update the Mac helper before the server whenever its version changes.
 - **A misspelt safety setting stops the server instead of turning the protection off.** `SEND_REQUIRES_APPROVAL=ture` was read as
   false, so mail went out without approval; the same went for every other switch, for `IMAP_SECURITY` and `SMTP_SECURITY` (an
   unknown value signed in without encryption) and for `DASHBOARD_SETTINGS`. The server now names the setting and does not start.
-  **Before upgrading**, check that your switches are true, yes, on or 1, or false, no, off or 0. New and off by default:
+  **Before upgrading**, check that your switches are true, yes, on or 1, or false, no, off or 0, and that `CALDAV_AUTH`, if you set
+  it, is `auto` or `basic`: any other value was read as `auto`, and now stops the server too. New and off by default:
   `APPROVAL_LOCKED=true` refuses to start unless mail approval is on and the dashboard cannot turn it off.
 
 ## 0.14.1

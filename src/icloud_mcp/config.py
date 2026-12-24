@@ -124,7 +124,7 @@ def keychain_password(account: str, service: str = "icloud-mcp") -> str:
     import subprocess
     import sys
 
-    if sys.platform != "darwin" or not account or os.environ.get("ICLOUD_KEYCHAIN", "true").lower() in ("0", "false", "no", "off"):
+    if sys.platform != "darwin" or not account or not _bool("ICLOUD_KEYCHAIN", True):
         return ""
     try:
         r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", service, "-a", account, "-w"],
@@ -403,6 +403,8 @@ class Settings:
         for name, mode in (("IMAP_SECURITY", self.imap_security), ("SMTP_SECURITY", self.smtp_security)):
             if mode not in ("ssl", "starttls", "none"):      # anything else would sign in without encryption
                 raise SystemExit(f"{name}={mode!r} must be ssl, starttls or none. Nothing was started; correct the setting.")
+        if self.caldav_auth not in ("auto", "basic"):        # anything else was quietly read as auto
+            raise SystemExit(f"CALDAV_AUTH={self.caldav_auth!r} must be auto or basic. Nothing was started; correct the setting.")
         if self.approval_locked and not self.require_approval:
             raise SystemExit("APPROVAL_LOCKED is on, but SEND_REQUIRES_APPROVAL is off (in the environment or in DATA_DIR/settings.json). "
                              "Turn approval on, or remove the lock.")

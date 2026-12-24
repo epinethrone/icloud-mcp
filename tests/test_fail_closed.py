@@ -1,5 +1,7 @@
 """A slip in a safety setting stops the server instead of quietly turning the protection off."""
 import dataclasses
+import subprocess
+import sys
 
 import pytest
 
@@ -46,6 +48,25 @@ def test_a_misspelt_mail_security_mode_stops_the_server(good, monkeypatch, name)
         for validate in (Settings.validate_for_server, Settings.validate_for_local):
             with pytest.raises(SystemExit, match=name):
                 validate(Settings.from_env())
+
+
+def test_a_misspelt_caldav_auth_stops_the_server(good, monkeypatch):  # noqa: F811
+    for mode in ("auto", "BASIC", ""):
+        monkeypatch.setenv("CALDAV_AUTH", mode)
+        Settings.from_env().validate_for_server()
+    monkeypatch.setenv("CALDAV_AUTH", "bacis")
+    for validate in (Settings.validate_for_server, Settings.validate_for_local):
+        with pytest.raises(SystemExit, match="CALDAV_AUTH"):
+            validate(Settings.from_env())
+
+
+def test_a_misspelt_keychain_switch_does_not_read_the_keychain(good, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("read the Keychain"))
+    monkeypatch.delenv("ICLOUD_APP_PASSWORD")
+    monkeypatch.setenv("ICLOUD_KEYCHAIN", "flase")
+    with pytest.raises(SystemExit, match="ICLOUD_KEYCHAIN"):
+        Settings.from_env()
 
 
 def test_the_lock_needs_approval_that_stays_on(good):  # noqa: F811
