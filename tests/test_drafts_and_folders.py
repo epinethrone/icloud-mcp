@@ -27,7 +27,6 @@ class FakeIMAP:
         self.flags = {"Sent Messages": (b"\\Sent",), "Drafts": (b"\\Drafts",), "Deleted Messages": (b"\\Trash",),
                       "Junk": (b"\\Junk",), "Archive": (b"\\Archive",)}
         self.msgs, self.next_uid, self.cur, self.uv = {}, 100, None, 7   # (folder, uid) -> (raw, flags)
-        self.dates = {}                                                  # (folder, uid) -> INTERNALDATE, where a test needs one
 
     def add(self, folder, raw, flags=()):
         self.next_uid += 1
@@ -53,10 +52,13 @@ class FakeIMAP:
         self.cur = None
 
     def folder_status(self, folder, what):
-        return {b"MESSAGES": len(self.folders[folder])}
+        return {b"MESSAGES": len(self.folders[folder]), b"UIDVALIDITY": self.uv, b"UIDNEXT": self.next_uid + 1}
 
     def search(self, crit):
-        return list(self.folders[self.cur])
+        uids = list(self.folders[self.cur])
+        if crit[0] == "UID":                        # n:* names the last message even when that one is older than n
+            return [u for u in uids if u >= int(crit[1].split(":")[0])] or uids[-1:]
+        return uids
 
     def fetch(self, uids, items):
         out = {}
@@ -64,7 +66,7 @@ class FakeIMAP:
             if (self.cur, u) not in self.msgs:          # a real server leaves out what is not there
                 continue
             raw, flags = self.msgs[(self.cur, u)]
-            out[u] = {b"BODY[]": raw, b"FLAGS": flags, b"INTERNALDATE": self.dates.get((self.cur, u)), b"BODY[HEADER.FIELDS (SUBJECT)]": raw.split(b"\r\n\r\n")[0]}
+            out[u] = {b"BODY[]": raw, b"FLAGS": flags, b"INTERNALDATE": None, b"BODY[HEADER.FIELDS (SUBJECT)]": raw.split(b"\r\n\r\n")[0]}
         return out
 
     def append(self, folder, raw, flags=(), msg_time=None):

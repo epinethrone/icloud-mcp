@@ -370,8 +370,12 @@
       showToast(title);
       return;
     }
-    var buttons = $$("button", form), label = btn.textContent;
-    function again() { buttons.forEach(function (b) { b.disabled = false; }); btn.textContent = label; }
+    var buttons = $$("button", form), label = btn.textContent, tick = $("input[name=override]", form);
+    function again() {                   // not sent: the page is loaded again, which a ticked box would hold back; it may have a new warning
+      buttons.forEach(function (b) { b.disabled = false; });
+      btn.textContent = label;
+      if (tick) tick.checked = false;
+    }
     buttons.forEach(function (b) { b.disabled = true; });
     btn.textContent = "Sending…";
     post(data).then(function (res) {

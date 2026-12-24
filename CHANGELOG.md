@@ -16,14 +16,18 @@ Update the Mac helper before the server whenever its version changes.
 - **`DRAFT_WHILE_WAITING` (off by default) also saves mail that waits for approval in Drafts**, so you can read, change or send it
   in your mail app. Approving or discarding it moves the draft to Trash, `mail_update_draft` on that draft replaces the waiting
   message, and a draft you sent, edited or deleted cancels it, also on the dashboard, which looks when you open
-  it and while it is open.
+  it and while it is open. A draft that is missing in the first half minute may only be slow to show up, so it cancels nothing yet.
 - **A saved draft that waits for approval (`mail_send_draft`) is checked just before it is sent**, with or without the setting: if
   you sent, edited or deleted it in the meantime, the waiting copy is cancelled instead of going out as well.
-- **Both also notice a message you sent from a mail app that left the draft behind**: the server looks in Sent for the same subject,
-  people and text. The same subject and people with another text is a warning that needs a tick before it is sent.
-- **An agent cannot cancel a waiting message through its draft.** Moving or deleting that draft is refused, and so is moving
-  mail into Sent while a message with a draft waits. `mail_update_draft` on a draft queued with `mail_send_draft` now replaces
-  the waiting message; the old text used to stay in the queue.
+- **Both also notice a message you sent from a mail app that left the draft behind**: the server looks at what was added to Sent since
+  the message was queued (at most the newest 200) for the same subject, people, text and attachments. The same subject and people
+  with other text or attachments is a warning that needs a tick before it is sent. This is best effort: a message your mail app did
+  not save in Sent is not noticed.
+- **An agent cannot cancel a waiting message through its draft or through Sent.** Moving or deleting that draft is refused, also in
+  the moment the message is being queued, and so is moving mail into Sent while a message with a draft waits. What was in Sent
+  before the message was queued never counts.
+  `mail_update_draft` on a draft queued with `mail_send_draft` now replaces the waiting message; the old text used to stay in the
+  queue.
 
 ## 0.14.1
 

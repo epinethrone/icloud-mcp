@@ -44,19 +44,21 @@ class QueuedMessage:
     sha256: str
     key: str | None = None            # what the message was made from (e.g. one saved draft), so asking again finds this entry
     draft: dict[str, Any] | None = None   # {"folder", "uid", "uidvalidity"} of the copy saved in Drafts for this entry (DRAFT_WHILE_WAITING)
+    sent_mark: dict[str, Any] | None = None   # {"folder", "uidvalidity", "uidnext"} of Sent when this was queued, if it has a draft
 
     def to_json(self) -> dict[str, Any]:
         return {"id": self.id, "created_at": self.created_at, "expires_at": self.expires_at,
                 "raw": base64.b64encode(self.raw).decode(), "recipients": self.recipients,
                 "followup": self.followup, "sha256": self.sha256, **({"key": self.key} if self.key else {}),
-                **({"draft": self.draft} if self.draft else {})}
+                **({"draft": self.draft} if self.draft else {}), **({"sent_mark": self.sent_mark} if self.sent_mark else {})}
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> "QueuedMessage":
         raw = base64.b64decode(d["raw"])
         if hashlib.sha256(raw).hexdigest() != d["sha256"]:
             raise ValueError("outbox entry failed its integrity check")
-        return cls(d["id"], d["created_at"], d["expires_at"], raw, list(d["recipients"]), d.get("followup"), d["sha256"], d.get("key"), d.get("draft"))
+        return cls(d["id"], d["created_at"], d["expires_at"], raw, list(d["recipients"]), d.get("followup"), d["sha256"], d.get("key"), d.get("draft"),
+                   d.get("sent_mark"))
 
 
 class Outbox:
@@ -148,7 +150,7 @@ class Outbox:
     # -- operations ------------------------------------------------------------
     def add(self, raw: bytes, recipients: list[str], followup: dict[str, Any] | None = None, key: str | None = None,
             approval_page: str = "the dashboard's Approvals page (/outbox when the dashboard is off)",
-            draft: dict[str, Any] | None = None, replaces: str | None = None) -> QueuedMessage:
+            draft: dict[str, Any] | None = None, replaces: str | None = None, sent_mark: dict[str, Any] | None = None) -> QueuedMessage:
         """Queue a message, or return the entry already waiting for the same bytes or the same key. A key names what the message
         was built from (one saved draft), for when rebuilding it gives different bytes (a fresh Date or Message-ID).
         replaces: the id of a waiting entry this one takes the place of, in one step, so there is never a moment with both or
@@ -164,7 +166,7 @@ class Outbox:
             elif replaces not in self._items:
                 raise OutboxGone(replaces)
             now = time.time()
-            q = QueuedMessage(secrets.token_urlsafe(12), now, now + self.ttl, raw, recipients, followup, sha, key, draft)
+            q = QueuedMessage(secrets.token_urlsafe(12), now, now + self.ttl, raw, recipients, followup, sha, key, draft, sent_mark)
             with self._change():
                 self._items.pop(replaces, None)
                 self._items[q.id] = q

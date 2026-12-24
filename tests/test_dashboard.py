@@ -309,7 +309,7 @@ async def test_a_failed_calendar_release_points_the_owner_to_the_overview(web, m
 async def test_a_failed_release_points_the_owner_to_the_overview(web, monkeypatch):
     from icloud_mcp.dashboard import MailApprovals
 
-    def fail(self, q):
+    def fail(self, q, seen):
         raise RuntimeError("SMTP authentication failed. Check ICLOUD_USERNAME and the app-specific password. "
                            "Run icloud_check_health to see which service is failing.")
     monkeypatch.setattr(MailApprovals, "release", fail)

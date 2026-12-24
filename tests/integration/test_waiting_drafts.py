@@ -1,5 +1,6 @@
 """DRAFT_WHILE_WAITING against a real IMAP server and SMTP sink: the waiting message and its draft are never both used."""
 import email
+import threading
 from email import policy
 
 import pytest
@@ -56,6 +57,10 @@ def test_a_waiting_reply_is_changed_and_approved(mail):
 def test_a_draft_the_owner_deleted_cancels_the_waiting_message(mail, expunged):
     before, r = set(SINK.glob("*.eml")), queue(mail)
     in_mail_app("Drafts", lambda c: (c.delete_messages([r["draft"]["uid"]]), expunged and c.expunge()))
+    if expunged:                                                      # so soon it could also be a draft that is slow to show up
+        with pytest.raises(MailError, match="Try again in half a minute"):
+            mail.release(r["outbox_id"])
+        mail.outbox.pending()[0].created_at -= 31
     with pytest.raises(DraftGone):
         mail.release(r["outbox_id"])
     assert set(SINK.glob("*.eml")) == before and mail.outbox.pending() == [] and counts(mail)[1] == 0
@@ -77,6 +82,42 @@ def test_a_message_sent_from_a_mail_app_that_left_the_draft_behind_is_not_sent_a
     with pytest.raises(DraftGone, match="already sent it from Mail"):
         mail.release(r["outbox_id"])
     assert set(SINK.glob("*.eml")) == before and mail.outbox.pending() == [] and counts(mail) == (0, 1, 1)
+
+
+def test_a_copy_put_in_sent_before_does_not_cancel_the_message(mail):
+    """An agent files a look-alike in Sent and queues the same message right after: only what comes after the queueing counts."""
+    before = set(SINK.glob("*.eml"))
+    seed([("INBOX", raw(From="Test User <test@icloud.test>", To="bob@example.org", Subject="Plan", Message_ID="<look-alike@example.org>",
+                        body="First text"), ())])
+    (found,) = mail.search("INBOX", subject="Plan")["messages"]
+    mail.move("INBOX", [found["uid"]], "Sent")
+    r = queue(mail)
+    assert mail.drop_dealt_with() == [] and not mail.sent_similar(r["outbox_id"]) and counts(mail) == (1, 1, 0)
+    assert mail.release(r["outbox_id"])["status"] == "sent" and len(set(SINK.glob("*.eml")) - before) == 1
+
+
+def test_nor_while_it_is_being_queued(mail):
+    """The next uid in Drafts is no secret. An agent asks to delete it, over and over, while the message is queued."""
+    for _ in range(5):
+        uid = in_mail_app("Drafts", lambda c: c.folder_status("Drafts", ["UIDNEXT"])[b"UIDNEXT"])
+        said, stop = [], threading.Event()
+
+        def delete():
+            while not stop.is_set() and not said:
+                try:
+                    mail.delete("Drafts", [uid])
+                except MailError as e:
+                    said.append(str(e))
+        agent = threading.Thread(target=delete)
+        agent.start()
+        try:
+            r = queue(mail)
+        finally:
+            agent.join(2)
+            stop.set()
+            agent.join(30)
+        assert r["draft"]["uid"] == uid and "waits for the owner's approval" in said[0] and counts(mail)[0] == 1
+        mail.discard(r["outbox_id"])
 
 
 def test_an_agent_cannot_cancel_a_waiting_message_through_its_draft(mail):

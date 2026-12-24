@@ -454,14 +454,15 @@ def bulk_action(mail: MailService, folder: str, action: str, *, destination: str
             raise _MailError(why)
         entry = {"action_id": uuid.uuid4().hex[:12], "time": time.time(), "folder": src, "action": action, "destination": dst,
                  "message_ids": [ids[u] for u in uids]}
-        _write_log(mail, entry)                     # logged before anything changes, so an interrupted run can still be undone
-        for chunk in uid_chunks(uids):
-            if action == "mark_read":
-                c.add_flags(uid_set(chunk), ["\\Seen"], silent=True)
-            elif copied := _copied_to(mail._move_messages(c, chunk, dst), chunk):
-                # Where the chunk landed, so an undo fetches those uids instead of searching for each Message-ID. A line of its
-                # own that never carries action_id: the entry above stays the only record an undo looks up by it.
-                _write_log(mail, {"progress_of": entry["action_id"], "dst_uidvalidity": copied[0], "dst_uids": copied[1]})
+        with mail.filing(c, src, uids, dst):
+            _write_log(mail, entry)                 # logged before anything changes, so an interrupted run can still be undone
+            for chunk in uid_chunks(uids):
+                if action == "mark_read":
+                    c.add_flags(uid_set(chunk), ["\\Seen"], silent=True)
+                elif copied := _copied_to(mail._move_messages(c, chunk, dst), chunk):
+                    # Where the chunk landed, so an undo fetches those uids instead of searching for each Message-ID. A line of its
+                    # own that never carries action_id: the entry above stays the only record an undo looks up by it.
+                    _write_log(mail, {"progress_of": entry["action_id"], "dst_uidvalidity": copied[0], "dst_uids": copied[1]})
     return {**preview, "done": len(uids), "action_id": entry["action_id"],
             "undo": f"mail_undo_bulk_action with action_id {entry['action_id']} reverses this for {UNDO_DAYS} days"}
 
@@ -485,13 +486,12 @@ def bulk_undo(mail: MailService, action_id: str) -> dict[str, Any]:
                     for u in e.get("dst_uids") or [] if type(u) is int and u > 0]
         verified = {u: mid for u, mid in _message_ids(c, recorded).items() if mid in wanted} if recorded else {}
         found = sorted(set(verified) | set(_search_ids(c, wanted - set(verified.values()))))
-        if entry["action"] != "mark_read":
-            mail.refuse_waiting_drafts(c, where, found, entry["folder"])
-        for chunk in uid_chunks(found):
-            if entry["action"] == "mark_read":
-                c.remove_flags(uid_set(chunk), ["\\Seen"], silent=True)
-            else:
-                mail._move_messages(c, chunk, entry["folder"])
+        with mail.filing(c, where, found, entry["folder"] if entry["action"] != "mark_read" else None):
+            for chunk in uid_chunks(found):
+                if entry["action"] == "mark_read":
+                    c.remove_flags(uid_set(chunk), ["\\Seen"], silent=True)
+                else:
+                    mail._move_messages(c, chunk, entry["folder"])
     _write_log(mail, {"action_id": uuid.uuid4().hex[:12], "time": time.time(), "undo_of": action_id, "restored": len(found)})
     return {"undone": True, "restored": len(found), "of": len(entry["message_ids"]),
             **({"note": "Some messages were no longer where the action left them (moved or deleted since) and were skipped."}

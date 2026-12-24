@@ -1204,7 +1204,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - Reply threading headers are kept.
                 - No recipient checks or approval apply, unless the draft waits for approval: the new version then waits instead.
                 - Each call makes another version.
-                Returns: {status: draft_updated, folder, old_uid, old_draft, message_id, subject, to, cc, uid, uidvalidity}; when the server reports no new uid, a hint to find it with mail_search_messages replaces uid.
+                Returns: {status: draft_updated, folder, old_uid, old_draft, message_id, subject, to, cc, uid, uidvalidity}; when the server reports no new uid, a hint to find it with mail_search_messages replaces uid. For a draft that waits for approval: queued_for_owner_approval as in mail_send_message, plus uid, uidvalidity and replaced_outbox_id.
                 Errors:
                 - 'No message with uid' or out-of-date uids: search Drafts again.
                 - 'is not a saved draft', an unusable address, or an oversized attachment."""

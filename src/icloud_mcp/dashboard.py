@@ -173,7 +173,8 @@ class ApprovalSource:
         return []
 
     def version(self, q: Any) -> str:
-        """Changes when an open page should show this request again."""
+        """Changes when an open page should show this request again: the sha256, and after a + what else the page shows. The page sends
+        it back with the owner's decision."""
         return q.sha256
 
     def tidy(self) -> list[str]:
@@ -184,8 +185,9 @@ class ApprovalSource:
         """prune=True only with the whole queue: it forgets what is kept for requests not in items."""
         return {}
 
-    def release(self, q: Any) -> str:
-        """Do it; return a one-line result for the page. Raises on failure (and puts the item back, except after SendUnknown and DraftGone)."""
+    def release(self, q: Any, seen: str) -> str:
+        """Do it; return a one-line result for the page. Raises on failure (and puts the item back, except after SendUnknown and DraftGone).
+        seen: the version() of the request on the page that the owner approved it on."""
         raise NotImplementedError
 
     def discard(self, q: Any) -> str | None:
@@ -237,8 +239,8 @@ class MailApprovals(ApprovalSource):
                 "rows": [(k, v) for k, v in rows if v], "text": body, "notes": notes, "warnings": warnings,
                 "needs_override": bool(flagged(d))}
 
-    def release(self, q):
-        return f"Sent {sent_line(self.mail.release(q.id))}"
+    def release(self, q, seen):
+        return f"Sent {sent_line(self.mail.release(q.id, warned=seen.endswith('+similar')))}"
 
     def discard(self, q):
         return self.mail.discard(q.id)
@@ -316,7 +318,7 @@ class CalendarApprovals(ApprovalSource):
     def approve_label_for(self, q) -> str:
         return self._LABELS.get((q.followup or {}).get("op"), ("", "Approve"))[1]
 
-    def release(self, q):
+    def release(self, q, seen):
         claimed = self.cal.outbox.claim(q.id)
         if claimed is None:
             raise RuntimeError("It is no longer waiting.")
@@ -346,7 +348,7 @@ class IMessageApprovals(ApprovalSource):
                 "rows": [("Conversation", d["chat_id"] or "")] if d["chat_id"] else [], "text": d["text"],
                 "notes": ["Sent from your Mac once you approve."], "warnings": warnings, "needs_override": False}
 
-    def release(self, q):
+    def release(self, q, seen):
         r = self.imessage.release(self.box, q.id)
         word = {"sent": "Sent", "failed": "Not delivered", "unconfirmed": "Handed to Messages (not yet confirmed)"}.get(r.get("status"), str(r.get("status")))
         return f"{word}: iMessage to {r.get('to', '')}. {r.get('note', '')}".strip()
@@ -1044,7 +1046,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         for src in d.sources.values():
             items = src.pending()
             ctx = src.contexts(items)
-            waiting += [(src, q, src.describe(q, ctx.get(q.id))) for q in items]
+            waiting += [(src, q, {"seen": src.version(q), **src.describe(q, ctx.get(q.id))}) for q in items]     # the version first: a warning that comes in between is not on the page
         waiting.sort(key=lambda w: w[1].expires_at)
         total = len(waiting)
         recent_n = sum(time.time() - q.created_at < 3600 for _, q, _ in waiting)
@@ -1084,7 +1086,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
                 body.append('<label class="check"><input type="checkbox" name="override" value="1">'
                             '<span>I read the warning and still want this sent</span></label>')
             hidden = (d.csrf_input(rec) + f'<input type="hidden" name="kind" value="{_esc(src.kind)}">'
-                      f'<input type="hidden" name="id" value="{_esc(q.id)}"><input type="hidden" name="sha" value="{_esc(q.sha256)}">')
+                      f'<input type="hidden" name="id" value="{_esc(q.id)}"><input type="hidden" name="sha" value="{_esc(v["seen"])}">')
             label = src.approve_label_for(q) if hasattr(src, "approve_label_for") else src.approve_label
             foot = button("Discard", name="action", value="discard") + button(_esc(label), "primary", name="action", value="approve")
             detail = card(v["title"], "".join(body), foot, chip(v["badge"], "kind"), form="/dashboard/approvals/act", hidden_html=hidden,
@@ -1134,8 +1136,9 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
 
         src = d.sources.get(str(form.get("kind", "")))
         action = str(form.get("action", ""))
+        seen = str(form.get("sha", ""))
         q = next((x for x in src.pending() if x.id == str(form.get("id", ""))), None) if src else None
-        if q is None or action not in ("approve", "discard") or not hmac.compare_digest(str(form.get("sha", "")).encode(), q.sha256.encode()):
+        if q is None or action not in ("approve", "discard") or not hmac.compare_digest(seen.partition("+")[0].encode(), q.sha256.encode()):
             return await failed("That item is no longer waiting or has changed. Nothing was done.", 409, 409)
         ctx = await asyncio.to_thread(src.contexts, [q], False)
         v = await asyncio.to_thread(src.describe, q, ctx.get(q.id))
@@ -1147,7 +1150,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         if v["needs_override"] and str(form.get("override", "")) != "1":
             return await failed("Not sent: tick the box under the warning if you still want it sent.", 422)
         try:
-            note = await asyncio.to_thread(src.release, q)
+            note = await asyncio.to_thread(src.release, q, seen)
         except Exception as e:  # noqa: BLE001  -- release() puts the item back unless it may have gone out or its draft was dealt with; the owner can retry or discard
             log.warning("Release of %s %s failed: %s", src.kind, q.id, e)
             unknown = isinstance(e, SendUnknown)
