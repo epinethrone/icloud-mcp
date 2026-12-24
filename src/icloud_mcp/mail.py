@@ -96,6 +96,7 @@ class DraftGone(MailError):
 
 
 DEALT_WITH_SECONDS = 10         # see MailService.drop_dealt_with
+LOOK_SECONDS = 60               # see MailService.look_by_itself
 NEW_DRAFT_SECONDS = 30          # a draft younger than this may not have shown up on every connection yet
 SENT_LOOK_BACK = 200            # how many of the newest messages in Sent are compared with a waiting one
 SIMILAR_SENT = "Since this was queued, you sent a message with the same subject to the same people, but with other text or attachments."
@@ -806,6 +807,7 @@ class MailService:
         self._dealt_with_lock = threading.Lock()
         self._turns = threading.Condition()                 # guards _busy: see _turn
         self._busy: list[tuple[str, set[str]]] = []
+        self.audit: Any = None                              # the activity log, on a hosted server
         self._looked_at = float("-inf")
         self._judged: dict[tuple[str, int], bool] = {}      # (waiting message, uid in Sent) -> whether that one carries its text
         self._similar: set[str] = set()                     # waiting messages the owner is warned about: see _sent_from_mail
@@ -2045,8 +2047,9 @@ class MailService:
     def drop_dealt_with(self) -> list[str]:
         """Take waiting messages off the queue whose draft the owner sent, changed or deleted in Mail, and return their subjects.
         For the approval pages, which ask when they are opened and every few seconds while they are open, but look at most once in
-        DEALT_WITH_SECONDS. release() makes the same checks before it sends, so this only tidies the page. A draft that was saved
-        less than NEW_DRAFT_SECONDS ago is not called gone yet, because it can take a moment to show up on every connection."""
+        DEALT_WITH_SECONDS, and for look_by_itself. release() makes the same checks before it sends, so this only tidies the queue.
+        A draft that was saved less than NEW_DRAFT_SECONDS ago is not called gone yet, because it can take a moment to show up on
+        every connection."""
         now, asked = time.monotonic(), time.time()
         waiting = [(q, d) for q in self.outbox.pending() if (d := self._draft_of(q))]
         with self._dealt_with_lock:
@@ -2078,7 +2081,19 @@ class MailService:
             at = there.get((d["folder"], d.get("uidvalidity")))
             if at is not None and d["uid"] not in at and asked - q.created_at >= NEW_DRAFT_SECONDS and self.outbox.claim(q.id):
                 dropped.append(q)
-        return [str(email.message_from_bytes(q.raw, policy=policy.default)["Subject"] or "(no subject)") for q in dropped]
+        titles = [str(email.message_from_bytes(q.raw, policy=policy.default)["Subject"] or "(no subject)") for q in dropped]
+        for title in titles if self.audit is not None else ():
+            self.audit.record("approval.cancelled", actor="server", kind="mail",
+                              summary=f"Removed “{title}” from the waiting requests: its draft was sent, changed or deleted in Mail")
+        return titles
+
+    def look_by_itself(self, now: float) -> None:
+        """drop_dealt_with when nobody opens the approval page (a job for keepalive.TICKER): a message the owner sent from Mail would
+        otherwise stay in the queue, and take one of its places, until it expires. Once a minute for a message that was just queued,
+        then ever less often as it gets older: about 60 times in a day, and never when nothing with a draft waits."""
+        waiting = [q.created_at for q in self.outbox.pending() if self._draft_of(q)]
+        if waiting and now - self._looked_at >= max(LOOK_SECONDS, (time.time() - max(waiting)) / 10):
+            self.drop_dealt_with()
 
     def discard(self, item_id: str) -> str:
         """Drop a waiting message; its copy in Drafts goes to Trash. Returns a note for the owner, or ''."""

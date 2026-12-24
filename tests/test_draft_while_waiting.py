@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import threading
+import types
 import unicodedata
 from email import policy
 from email.message import EmailMessage
@@ -418,8 +419,78 @@ def test_a_draft_queued_by_mail_send_draft_leaves_the_list_too(env, clock):  # n
 
 
 def test_no_mailbox_access_when_nothing_waits(mail, clock, monkeypatch):
+    mail.outbox.add(b"Subject: No draft\r\n\r\nHi", ["bob@example.org"])
+    monkeypatch.setattr(MailService, "drop_dealt_with", lambda self: pytest.fail("looked for nothing"))
+    mail.look_by_itself(clock[0])
+    monkeypatch.undo()
     monkeypatch.setattr(MailService, "imap", lambda self, **kw: pytest.fail("looked for nothing"))
-    assert mail.drop_dealt_with() == []
+    assert mail.drop_dealt_with() == [] and len(mail.outbox.pending()) == 1
+
+
+def ticks(mail, clock, seconds, until=lambda: False):
+    """The server's background thread calls its jobs every three seconds. Returns how many seconds passed."""
+    start = clock[0]
+    while clock[0] - start < seconds and not until():
+        clock[0] += 3
+        mail.look_by_itself(clock[0])
+    return clock[0] - start
+
+
+@pytest.mark.parametrize("how", ["draft gone", "draft left behind"])
+def test_what_the_owner_sent_from_mail_leaves_the_queue_without_a_page_being_opened(mail, clock, how):
+    log = []
+    mail.audit = types.SimpleNamespace(record=lambda event, **kw: log.append((event, kw["actor"], kw["summary"])))
+    r = queue(mail)
+    ticks(mail, clock, 39)
+    remove(mail, r) if how == "draft gone" else sent_from_app(mail)
+    assert ticks(mail, clock, 600, until=lambda: not mail.outbox.pending()) <= 63
+    assert log == [("approval.cancelled", "server", "Removed “Hello” from the waiting requests: its draft was sent, changed or deleted in Mail")]
+    assert mail.sent == [] and drafts(mail) == []
+
+
+def test_it_looks_every_minute_at_first_and_ever_less_often_after(mail, clock, monkeypatch):
+    looks, imap = [], MailService.imap
+    monkeypatch.setattr(MailService, "imap", lambda self, **kw: (looks.append(clock[0]), imap(self, **kw))[1])
+    mail.outbox.ttl = 2 * 86400
+    queue(mail)
+    looks.clear()
+    ticks(mail, clock, 600)
+    assert 9 <= len(looks) <= 11
+    ticks(mail, clock, 5 * 3600 - 600)
+    assert 1500 <= looks[-1] - looks[-2] <= 1900                            # half an hour after five hours
+    ticks(mail, clock, 19 * 3600 - 60)
+    assert 50 <= len(looks) <= 70                                           # in a whole day
+    queue(mail, subject="Another")
+    looks.clear()
+    ticks(mail, clock, 600)
+    assert 9 <= len(looks) <= 11 and len(mail.outbox.pending()) == 2        # a new one is looked after closely, whatever else waits
+
+
+def test_a_mailbox_that_cannot_be_reached_is_not_asked_more_often(mail, clock, monkeypatch):
+    queue(mail)
+    looks = []
+    monkeypatch.setattr(MailService, "imap", lambda self, **kw: (looks.append(1), (_ for _ in ()).throw(MailError("offline")))[1])
+    ticks(mail, clock, 600)
+    assert 9 <= len(looks) <= 11 and len(mail.outbox.pending()) == 1
+
+
+@pytest.mark.parametrize("dashboard", ["true", "false"])
+async def test_the_server_looks_by_itself_with_and_without_the_dashboard(web, monkeypatch, clock, dashboard):  # noqa: F811
+    import icloud_mcp.server as server_mod
+    jobs, svc, imap = [], [], FakeIMAP()
+    monkeypatch.setattr(server_mod, "TICKER", types.SimpleNamespace(add=jobs.append))
+    app, mcp, _, _ = web(DRAFT_WHILE_WAITING="true", DASHBOARD=dashboard)
+    monkeypatch.setattr(MailService, "imap", lambda self, **kw: (svc.append(self), contextlib.nullcontext(imap))[1])
+    monkeypatch.setattr(MailService, "resolve_folder", lambda self, c, n: {"sent": "Sent Messages", "drafts": "Drafts", "trash": "Deleted Messages"}.get(n.lower(), n))
+    await mcp._tool_manager.get_tool("mail_send_message").run({"to": ["bob@example.org"], "subject": "Hello", "body": "First text"}, None)
+    mail = svc[0]
+    mail.fake = imap
+    remove(mail, {"draft": mail.outbox.pending()[0].draft})
+    clock[0] += 61
+    for job in jobs:
+        job(clock[0])
+    assert mail.outbox.pending() == [] and [e["summary"] for e in mail.audit.entries(9, ("approval.",))] == [
+        "Removed “Hello” from the waiting requests: its draft was sent, changed or deleted in Mail"]
 
 
 async def test_the_open_page_and_the_activity_log_notice(web, monkeypatch, clock):  # noqa: F811

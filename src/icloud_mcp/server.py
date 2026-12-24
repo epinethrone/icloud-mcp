@@ -33,6 +33,7 @@ from .auth import SCOPE, OwnerOAuthProvider, register_routes
 from .bridge import BridgeError, MacBridge, build_bridge_app, ensure_tls, start_bridge_listener
 from .cal import CalendarError, CalendarService, get_tz, too_frequent
 from .imessage import IMessageError, IMessageService
+from .keepalive import TICKER
 from .outbox import Outbox
 from .config import Settings
 from .contacts import ContactsError, ContactsService
@@ -710,6 +711,8 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                                  "smtp_connected": mail._smtp is not None}
         if s.allow_send and writable and s.require_approval and provider is not None:
             approval["mail"] = mail
+            mail.audit = _audit
+            TICKER.add(mail.look_by_itself)
 
         @tool(annotations=_READ)
         @_guard

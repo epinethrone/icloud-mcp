@@ -1,6 +1,7 @@
 """DRAFT_WHILE_WAITING against a real IMAP server and SMTP sink: the waiting message and its draft are never both used."""
 import email
 import threading
+import time
 from email import policy
 
 import pytest
@@ -94,6 +95,13 @@ def test_a_copy_put_in_sent_before_does_not_cancel_the_message(mail):
     r = queue(mail)
     assert mail.drop_dealt_with() == [] and not mail.sent_similar(r["outbox_id"]) and counts(mail) == (1, 1, 0)
     assert mail.release(r["outbox_id"])["status"] == "sent" and len(set(SINK.glob("*.eml")) - before) == 1
+
+
+def test_the_server_notices_by_itself_what_was_sent_from_a_mail_app(mail):
+    r = queue(mail)
+    in_mail_app("Drafts", lambda c: c.move([r["draft"]["uid"]], "Sent Messages"))
+    mail.look_by_itself(time.monotonic())
+    assert mail.outbox.pending() == [] and counts(mail) == (0, 1, 0)
 
 
 def test_nor_while_it_is_being_queued(mail):

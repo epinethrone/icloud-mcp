@@ -177,9 +177,8 @@ class ApprovalSource:
         it back with the owner's decision."""
         return q.sha256
 
-    def tidy(self) -> list[str]:
-        """Drop what the owner already dealt with elsewhere; returns the titles. Called while a page is open."""
-        return []
+    def tidy(self) -> None:
+        """Drop what the owner already dealt with elsewhere. Called while a page is open."""
 
     def contexts(self, items: list[Any], prune: bool = True) -> dict[str, Any]:
         """prune=True only with the whole queue: it forgets what is kept for requests not in items."""
@@ -211,7 +210,7 @@ class MailApprovals(ApprovalSource):
         return q.sha256 + ("+similar" if self.mail.sent_similar(q.id) else "")
 
     def tidy(self):
-        return self.mail.drop_dealt_with()
+        self.mail.drop_dealt_with()
 
     def contexts(self, items, prune=True):
         return self.mail.approval_contexts(items, prune=prune) if items else {}
@@ -499,9 +498,7 @@ class Dashboard:
         """Drop requests the owner already dealt with elsewhere. Blocking (it may read the mailbox): called when a page with the
         list is opened, and by its poll."""
         for src in self.sources.values():
-            for title in src.tidy():
-                self.audit.record("approval.cancelled", actor="server", kind=src.kind,
-                                  summary=f"Removed “{title}” from the waiting requests: its draft was sent, changed or deleted in Mail")
+            src.tidy()
 
     async def tidy_first(self, request: Request) -> None:
         """Before a page with the list is drawn, so it does not offer what the owner already dealt with. A slow mailbox does not
