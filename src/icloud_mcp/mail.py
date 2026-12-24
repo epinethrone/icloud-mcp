@@ -143,6 +143,26 @@ def _dedupe(pairs: list[tuple[str, str]], exclude: set[str] | None = None) -> li
     return out
 
 
+_DELIVERY_HEADERS = ("original-recipient", "delivered-to", "x-original-to", "envelope-to")     # iCloud writes the first
+
+
+def _delivered_to(msg: email.message.Message) -> str | None:
+    """The address the mailbox's own server says it delivered a message to; None when it does not say. Every server puts its lines
+    above the ones already there, so this reads down to the topmost Received and no further: what follows came with the message,
+    and whoever sent it could have written it."""
+    for name, value in msg.raw_items():
+        name, value = name.lower(), " ".join(str(value).split())
+        if name == "received":
+            # "from <the name the other side gave> by <this server> ... for <address>; date". Some servers also write the sender's
+            # address after "by" (Exim, Dovecot), and that can say anything, so only a "for" right before the date counts, with at
+            # most a remark in between that holds no address.
+            m = re.search(r'\bfor <?([^\s<>;"()@]+@[^\s<>;"()@]+)>?(?:\s*\([^()"<>@]*\))*\s*;[^;]*$', value.rpartition(" by ")[2])
+            return m[1] if m else None
+        if name in _DELIVERY_HEADERS and (found := [x for x in re.split(r"[\s<>;]+", value) if "@" in x]):        # iCloud: "rfc822;address"
+            return found[0]
+    return None
+
+
 def _hdr(msg: email.message.Message, name: str) -> str | None:
     try:
         v = msg.get(name)
@@ -1012,14 +1032,17 @@ class MailService:
         raise MailError(f"The owner does not send from {address.strip()[:100]!r}. Use one of: {', '.join(self.senders.values())}. Or omit from_address.")
 
     def _sender_for_reply(self, original: EmailMessage) -> tuple[str, str]:
-        """The owner's address the message was sent to, so an answer comes from the address the other person wrote to. For a
-        message the owner sent, the address it came from. Otherwise the default. Whatever the headers claim, the result is
-        always one of `senders`."""
-        found = [a for h in ("From", "To", "Cc") for _, a in parse_addrs(original.get_all(h, []))]
-        # a blind copy or a mailing list: only the delivery headers name the owner (iCloud writes Original-recipient: rfc822;address)
-        found += [str(v).rpartition(";")[2].strip() for v in original.get_all("Original-Recipient", [])]
-        found += [a for h in ("Delivered-To", "X-Original-To", "Envelope-To") for _, a in parse_addrs(original.get_all(h, []))]
-        found += [a for v in original.get_all("Received", []) for a in re.findall(r"\bfor\s+<?([^\s<>;]+@[^\s<>;]+)>?", str(v))]
+        """The owner's address the message was sent to, so an answer comes from the address the other person wrote to. Where the
+        mailbox's own server says which one that was, nothing else counts: anyone can put an address they only guessed in To, and
+        an answer from it would tell them they guessed right. A message without a Received line was never delivered: it is the
+        owner's own, from Sent or Drafts, and goes on from the address it came from. The result is always one of `senders`."""
+        def named(*headers: str) -> list[str]:
+            return [a for h in headers for _, a in parse_addrs(original.get_all(h, []))]
+
+        if delivered := _delivered_to(original):
+            found = [delivered]
+        else:
+            found = named("To", "Cc") if "Received" in original else named("From", "To", "Cc")
         address = next((self.senders[a.lower()] for a in found if a.lower() in self.senders), self.s.email_address)
         return (self.s.display_name, address)
 
@@ -1846,6 +1869,7 @@ class MailService:
             "subject": str(msg["Subject"]),
             "to": addrs_json(parse_addrs(msg.get_all("To", []))),
             "cc": addrs_json(parse_addrs(msg.get_all("Cc", []))),
+            **({"from": addrs_json(parse_addrs(msg.get_all("From", [])))} if self.s.sender_addresses else {}),
         }
 
     def _queue_checked(self, msg: EmailMessage, followup: dict[str, Any] | None = None, key: str | None = None) -> dict[str, Any]:

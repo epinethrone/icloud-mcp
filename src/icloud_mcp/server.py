@@ -966,7 +966,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - With SEND_REQUIRES_APPROVAL=true (the default) the message is NOT sent: it is queued on the owner's approval page (expires after 24 h by default) or, on a local server, saved to Drafts for the owner to send. With it off, it goes out at once and a copy is saved to Sent.
                 - Recipients are checked first: at most MAX_RECIPIENTS (default 25) across to, cc and bcc, and only SEND_ALLOWLIST addresses if that list is set.
                 - Every call is a new message, so never repeat one to be sure.
-                Returns: {status, recipients, message_id, subject, to, cc}; layout_warnings flags Windows line endings, HTML tags in body, or one long paragraph. status is one of:
+                Returns: {status, recipients, message_id, subject, to, cc, and from if SENDER_ADDRESSES is set}; layout_warnings flags Windows line endings, HTML tags in body, or one long paragraph. status is one of:
                 - sent: saved_to names the Sent folder; refused lists addresses the server rejected.
                 - queued_for_owner_approval: sent=false, outbox_id, approve_at, expires_in_seconds and a notice to tell the owner.
                 - saved_to_drafts_for_owner_approval or draft_saved: folder, but no uid; find it with mail_search_messages(folder='Drafts').
@@ -1000,7 +1000,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - folder, uid and uidvalidity come from the same mail_search_messages result; omitting uidvalidity skips the renumbering check.
                 - Omit to and the reply goes to Reply-To, else From; for a message you sent yourself it goes to that message's To.
                 - An explicit to replaces the computed To, but reply_all=true still adds the original To and Cc. cc is added to the computed Cc.
-                - Your own addresses are removed unless no one else is left. The reply comes from the one the message was sent to, if it is in SENDER_ADDRESSES.
+                - Your own addresses are removed unless no one else is left. The reply comes from the one the message was delivered to, if it is in SENDER_ADDRESSES.
                 - body is only your new text: the signature follows it, then 'On <date>, <sender> wrote:' and the quote unless quote_original=false. An HTML quote is built only when body_html is given.
                 Behavior:
                 - Same gates as mail_send_message: with SEND_REQUIRES_APPROVAL=true (the default) the reply is queued (or saved to Drafts on a local server), NOT sent; with it off it goes out at once; draft=true only saves it.

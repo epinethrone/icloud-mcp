@@ -41,22 +41,80 @@ def test_new_mail_and_forwards_come_from_the_default(mail):
     assert queued(mail, mail.forward("INBOX", 7, ["bob@example.org"]))["From"] == f"Sam <{DEFAULT}>"
 
 
+ICLOUD = ("Return-path: <alice@example.org>", "Original-recipient: rfc822;{}", "Received: from mx by store", "Received: from alice by mx")
+POSTFIX = ("X-Original-To: {}", "Delivered-To: {}", "Received: from alice by mx")
+FOR = ("Received: from alice by mx for <{}>; Wed, 23 Dec 2026 10:00:00 +0100",)
+FORGED_NAME = (f"Received: from by for <{OTHER}> (unknown [192.0.2.1])\r\n\tby mx (Postfix) with ESMTP id 1",)     # what the other side called itself
+FORGED_NAME_NO_DATE = (f"Received: from for <{OTHER}>; (unknown [192.0.2.1])\r\n\tby mx with ESMTP id 1",)
+FORGED_AND_FOR = (FORGED_NAME[0] + "\r\n\tfor <{}>;\r\n\tWed, 23 Dec 2026 10:00:00 +0100",)
+SILENT = ("Received: from alice by mx",)
+DATE = "; Wed, 23 Dec 2026 10:00:00 +0100"
+# some servers also write the sender's address, and its part before the @ can be any quoted text
+FORGED_SENDERS = [f'"x by y for <{OTHER}>{end}"@example.org' for end in ("", "; ", " (")]
+EXIM = [f"Received: from evil ([192.0.2.1] helo=evil)\r\n\tby mx with esmtps (TLS1.3) tls TLS_AES_256_GCM_SHA384\r\n\t(Exim 4.97)\r\n\t"
+        f"(envelope-from <{x}>)\r\n\tid 1rABCd-000123-2x" for x in FORGED_SENDERS]
+LMTP = [f"Received: from mx ([192.0.2.1])\r\n\tby store with LMTP\r\n\tid abc\r\n\t(envelope-from <{x}>)" for x in FORGED_SENDERS]
+GMAIL = ("Received: from alice by mx with ESMTPS id abc\r\n\tfor <{}>\r\n\t(version=TLS1_3 cipher=TLS_AES_256_GCM_SHA384 bits=256/256)" + DATE + " (CET)",)
+FORGED_SENDER_AND_FOR = [(x + f"\r\n\tfor {address}" + DATE,) for x, address in [(x, "{}") for x in EXIM] + [(x, "<{}>") for x in LMTP]]
+FORGED_SENDER = [(x + DATE,) for x in EXIM + LMTP]
+
+
+def delivered(top, address="", **headers):
+    """A message as it arrives: the server's own lines on top, naming `address`, and what the sender wrote under them."""
+    return "".join(line.format(address) + "\r\n" for line in top).encode() + original(**headers)
+
+
+@pytest.mark.parametrize("top", [ICLOUD, POSTFIX, FOR, GMAIL, FORGED_AND_FOR, *FORGED_SENDER_AND_FOR],
+                         ids=["iCloud", "Postfix", "Received", "Received, with a remark", "Received, forged name", *["Received, forged sender"] * 6])
+@pytest.mark.parametrize("address,headers,expected", [
+    (OTHER, dict(To=OTHER), OTHER),
+    (OTHER, dict(To="Sam <SAM@Example.NET>, bob@example.org"), OTHER),
+    (THIRD, dict(To="bob@example.org", Cc=THIRD), THIRD),
+    (OTHER, dict(To="list@example.org"), OTHER),                                           # a list or a blind copy
+    (THIRD, dict(To="undisclosed-recipients:;"), THIRD),
+    (THIRD, dict(To=f"{OTHER}, {THIRD}"), THIRD),
+    ("unlisted-alias@example.org", dict(To="unlisted-alias@example.org"), DEFAULT),
+    # what the sender wrote never overrules where the server delivered it
+    (DEFAULT, dict(To=OTHER), DEFAULT),
+    ("unlisted-alias@example.org", dict(To=OTHER), DEFAULT),
+    (DEFAULT, dict(To="undisclosed-recipients:;", Received=f"from x by y for <{OTHER}>; Wed, 23 Dec 2026 09:00:00 +0100"), DEFAULT),
+    (DEFAULT, dict(To="undisclosed-recipients:;", Delivered_To=OTHER, Original_Recipient=f"rfc822;{OTHER}"), DEFAULT),
+])
+def test_a_reply_comes_from_the_address_the_message_was_delivered_to(mail, top, address, headers, expected):
+    mail.raw = delivered(top, address, **headers)
+    r = mail.reply("INBOX", 7, "Yes")
+    msg = queued(mail, r)
+    assert msg["From"] == f"Sam <{expected}>" and msg["Message-ID"].endswith("@" + expected.split("@")[1] + ">")
+    assert r["from"] == [{"name": "Sam", "email": expected}]                              # and the agent is told which one it was
+
+
 @pytest.mark.parametrize("headers,expected", [
     (dict(To=OTHER), OTHER),
-    (dict(To="Sam <SAM@Example.NET>, bob@example.org"), OTHER),
     (dict(To="bob@example.org", Cc=THIRD), THIRD),
-    (dict(To="list@example.org", Delivered_To=OTHER), OTHER),                                  # a list or a blind copy
-    (dict(To="undisclosed-recipients:;", Received=f"from a by b for <{THIRD}>; Wed, 23 Dec 2026 10:00:00 +0100"), THIRD),
-    (dict(To="undisclosed-recipients:;", Original_recipient=f"rfc822;{OTHER}"), OTHER),
-    (dict(To="unlisted-alias@example.org"), DEFAULT),
     (dict(To="sam@example.net.evil.example.org"), DEFAULT),
     (dict(To=None), DEFAULT),
-    (dict(From=f"Sam <{OTHER}>", To="bob@example.org"), OTHER),                               # carrying on a thread the owner started
+    (dict(To="undisclosed-recipients:;", Received=f"from x by y for <{OTHER}>; Wed, 23 Dec 2026 09:00:00 +0100"), DEFAULT),
+    (dict(To="undisclosed-recipients:;", Delivered_To=OTHER), DEFAULT),
+    (dict(From=f"Sam <{OTHER}>", To="list@example.org"), DEFAULT),
 ])
-def test_a_reply_comes_from_the_address_that_received_the_message(mail, headers, expected):
-    mail.raw = original(**headers)
-    msg = queued(mail, mail.reply("INBOX", 7, "Yes"))
-    assert msg["From"] == f"Sam <{expected}>" and msg["Message-ID"].endswith("@" + expected.split("@")[1] + ">")
+@pytest.mark.parametrize("top", [SILENT, FORGED_NAME, FORGED_NAME_NO_DATE, *FORGED_SENDER],
+                         ids=["silent", "forged name", "forged name, no date", *["forged sender"] * 6])
+def test_a_server_that_does_not_say_where_it_delivered_leaves_to_and_cc(mail, top, headers, expected):
+    mail.raw = delivered(top, **headers)
+    assert queued(mail, mail.reply("INBOX", 7, "Yes"))["From"] == f"Sam <{expected}>"
+
+
+@pytest.mark.parametrize("top", [ICLOUD, SILENT], ids=["iCloud", "a server that does not say"])
+def test_a_forged_from_does_not_make_a_reply_to_all_come_from_that_address(mail, top):
+    mail.raw = delivered(top, DEFAULT, From=f"Sam <{OTHER}>", Reply_To="eve@example.org", To=DEFAULT, Cc="bob@example.org")
+    r = mail.reply("INBOX", 7, "Yes", reply_all=True)
+    assert sorted(r["recipients"]) == ["bob@example.org", "eve@example.org"] and queued(mail, r)["From"] == f"Sam <{DEFAULT}>"
+
+
+@pytest.mark.parametrize("cc", [None, THIRD, DEFAULT])
+def test_the_owners_own_message_goes_on_from_the_address_it_came_from(mail, cc):
+    mail.raw = original(From=f"Sam <{OTHER}>", To="bob@example.org", Cc=cc)               # as in Sent: never delivered, so no Received
+    assert queued(mail, mail.reply("Sent", 7, "One more thing"))["From"] == f"Sam <{OTHER}>"
 
 
 @pytest.mark.parametrize("reply_all", [True, False])
@@ -121,8 +179,9 @@ def test_the_envelope_sender_is_the_from_address(mail, monkeypatch):
 def test_without_the_setting_nothing_changes(env):  # noqa: F811
     s, *_ = env
     m = MailService(s)
+    r = send(m)
     assert m.senders == {"me@icloud.com": "me@icloud.com"}
-    assert queued(m, send(m))["From"] == "Me <me@icloud.com>"
+    assert queued(m, r)["From"] == "Me <me@icloud.com>" and "from" not in r
 
 
 def test_without_the_setting_a_draft_from_an_alias_still_goes_out_as_before(env):  # noqa: F811
