@@ -6,7 +6,7 @@ Update the Mac helper before the server whenever its version changes.
 ## Unreleased
 
 - **python-multipart 0.0.37 in the Docker image, for CVE-2026-149228**, about form bodies that take very long to parse. It is fixed
-  in 0.0.35. With pip, run `pip install -U python-multipart`.
+  in 0.0.35, which is now the oldest version pip and uvx install with this server.
 
 ## 0.14.1
 
