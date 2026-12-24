@@ -15,7 +15,8 @@ Update the Mac helper before the server whenever its version changes.
   `outbox.json` is kept as `outbox.damaged` instead of being overwritten.
 - **`DRAFT_WHILE_WAITING` (off by default) also saves mail that waits for approval in Drafts**, so you can read, change or send it
   in your mail app. Approving or discarding it moves the draft to Trash, `mail_update_draft` on that draft replaces the waiting
-  message, and a draft you sent, edited or deleted cancels it, also on the open dashboard.
+  message, and a draft you sent, edited or deleted cancels it, also on the dashboard, which looks when you open
+  it and while it is open.
 - **A saved draft that waits for approval (`mail_send_draft`) is checked just before it is sent**, with or without the setting: if
   you sent, edited or deleted it in the meantime, the waiting copy is cancelled instead of going out as well.
 - **Both also notice a message you sent from a mail app that left the draft behind**: the server looks in Sent for the same subject,

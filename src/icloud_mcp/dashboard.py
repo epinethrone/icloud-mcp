@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import html
@@ -64,6 +65,7 @@ _HEADERS = {
     "Content-Security-Policy": ("default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; "
                                 "manifest-src 'self'; worker-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
 }
+_LOOK_FIRST = 5                # seconds a page waits for the look at the mailbox before it is drawn without it
 _LIVE = "x-live"               # header of the page's own background refresh; it does not count as using the dashboard
 
 
@@ -494,16 +496,25 @@ class Dashboard:
         return sum(len(src.pending()) for src in self.sources.values())
 
     def tidy(self) -> None:
-        """Drop requests the owner already dealt with elsewhere. Blocking (it may read the mailbox): only the poll of an open page calls it."""
+        """Drop requests the owner already dealt with elsewhere. Blocking (it may read the mailbox): called when a page with the
+        list is opened, and by its poll."""
         for src in self.sources.values():
             for title in src.tidy():
                 self.audit.record("approval.cancelled", actor="server", kind=src.kind,
                                   summary=f"Removed “{title}” from the waiting requests: its draft was sent, changed or deleted in Mail")
 
-    def fingerprint(self) -> tuple[int, str]:
-        """How many requests wait, and a value that changes when any of them arrives, leaves or changes (state.json)."""
-        keys = [f"{src.kind}:{q.id}:{src.version(q)}" for src in self.sources.values() for q in src.pending()]
-        return len(keys), hashlib.sha256("\n".join(sorted(keys) + [str(self.paused())]).encode()).hexdigest()[:16]
+    async def tidy_first(self, request: Request) -> None:
+        """Before a page with the list is drawn, so it does not offer what the owner already dealt with. A slow mailbox does not
+        hold the page up: the look goes on, and the poll shows the outcome. The page's own refresh follows a poll that just looked."""
+        if request.headers.get(_LIVE) != "1":
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.to_thread(self.tidy), timeout=_LOOK_FIRST)
+
+    def fingerprint(self) -> tuple[list[str], str]:
+        """Which requests wait, and a value that changes when any of them arrives, leaves or changes (state.json)."""
+        waiting = [(f"{src.kind}:{q.id}", src.version(q)) for src in self.sources.values() for q in src.pending()]
+        keys = [f"{i}:{v}" for i, v in waiting]
+        return [i for i, _ in waiting], hashlib.sha256("\n".join(sorted(keys) + [str(self.paused())]).encode()).hexdigest()[:16]
 
     def paused(self) -> bool:
         return os.path.exists(self.pause_file)
@@ -553,7 +564,8 @@ class Dashboard:
         address: dashboard.js loads it again and swaps in the content when what is waiting changes (also after a form post,
         whose address must not be requested again). Other pages only get their counts updated. refresh=True answers that
         background load: it reads only <main>, so the page leaves out the ~55 KB of embedded icons."""
-        n, v = self.fingerprint()
+        ids, v = self.fingerprint()
+        n = len(ids)
         items = [("overview", "Overview", "/dashboard"), ("approvals", "Approvals", "/dashboard/approvals"),
                  ("activity", "Activity", "/dashboard/activity"), *self.extra_nav, ("security", "Security", "/dashboard/security")]
         tabs, side = "", ""
@@ -756,13 +768,13 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
 
     @mcp.custom_route("/dashboard/state.json", methods=["GET"])
     async def live_state(request: Request) -> Response:
-        """What the page asks every few seconds: how many requests wait, and a fingerprint that changes when any of them
+        """What the page asks every few seconds: which requests wait, and a fingerprint that changes when any of them
         arrives, leaves or changes. Asking does not keep the session alive (dashboard.js sends the x-live header)."""
         if signed_in(request) is None:
             return JSONResponse({"error": "signed out"}, status_code=401, headers=_HEADERS)
         await asyncio.to_thread(d.tidy)
-        n, fingerprint = await asyncio.to_thread(d.fingerprint)
-        return JSONResponse({"waiting": n, "v": fingerprint}, headers=_HEADERS)
+        ids, fingerprint = await asyncio.to_thread(d.fingerprint)
+        return JSONResponse({"waiting": len(ids), "ids": ids, "v": fingerprint}, headers=_HEADERS)
 
     # -- sign in and out -------------------------------------------------------------------------------------------------
     def signin_page(error: str = "", nxt: str = "/dashboard", status: int = 200) -> Response:
@@ -895,6 +907,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         if got is None:
             return to_signin(request)
         rec = got[1]
+        await d.tidy_first(request)
         queued = []                     # (source, request), oldest deadline first; only the five shown are described
         for src in d.sources.values():
             queued += [(src, q) for q in await asyncio.to_thread(src.pending)]
@@ -1096,6 +1109,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         got = signed_in(request)
         if got is None:
             return to_signin(request)
+        await d.tidy_first(request)
         note = "" if request.headers.get(_LIVE) == "1" else flashes.pop(got[1]["csrf"], "")   # a background refresh takes no result
         return await asyncio.to_thread(approvals_page, got[1], note, selected=request.query_params.get("item", ""),
                                        refresh=request.headers.get(_LIVE) == "1")

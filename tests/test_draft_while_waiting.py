@@ -3,6 +3,7 @@ import contextlib
 import dataclasses
 import datetime
 import re
+import threading
 from email.utils import make_msgid
 
 import pytest
@@ -322,8 +323,9 @@ async def test_the_outbox_page_keeps_the_draft_in_step_too(web, monkeypatch):  #
 @pytest.fixture
 def clock(monkeypatch):
     import icloud_mcp.mail as mail_mod
-    now = [1000.0]
+    now, real = [1000.0], mail_mod.time.time
     monkeypatch.setattr(mail_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(mail_mod.time, "time", lambda: real() + now[0] - 1000)
     return now
 
 
@@ -337,15 +339,10 @@ def remove(mail, r, how="gone"):
 
 
 @pytest.mark.parametrize("how", ["gone", "flag"])
-def test_a_draft_dealt_with_in_mail_leaves_the_list_after_two_looks(mail, clock, how):
+def test_a_draft_dealt_with_in_mail_leaves_the_list_at_the_first_look(mail, clock, how):
     r, other = queue(mail), queue(mail, subject="Other")
-    assert mail.drop_dealt_with() == []
     remove(mail, r, how)
-    clock[0] += 15
-    assert mail.drop_dealt_with() == [] and len(mail.outbox.pending()) == 2          # one look is not enough
-    clock[0] += 5
-    assert mail.drop_dealt_with() == [] and len(mail.outbox.pending()) == 2          # too soon to look again
-    clock[0] += 10
+    clock[0] += 31
     assert mail.drop_dealt_with() == ["Hello"]
     assert [q.id for q in mail.outbox.pending()] == [other["outbox_id"]] and trash(mail) == 0 and mail.sent == []
 
@@ -353,7 +350,8 @@ def test_a_draft_dealt_with_in_mail_leaves_the_list_after_two_looks(mail, clock,
 def test_a_draft_that_was_only_slow_to_show_up_stays(mail, clock):
     r = queue(mail)
     kept = mail.fake.msgs.pop(("Drafts", r["draft"]["uid"]))
-    mail.drop_dealt_with()
+    clock[0] += 15
+    assert mail.drop_dealt_with() == [] and len(mail.outbox.pending()) == 1          # too new to call it gone
     mail.fake.msgs[("Drafts", r["draft"]["uid"])] = kept
     for _ in range(3):
         clock[0] += 15
@@ -380,8 +378,7 @@ def test_a_draft_queued_by_mail_send_draft_leaves_the_list_too(env, clock):  # n
     uid = imap.add("Drafts", draft_bytes(), (b"\\Draft",))
     svc.send_draft(uid, uidvalidity=7)
     imap.msgs[("Drafts", uid)] = (imap.msgs[("Drafts", uid)][0], (b"\\Deleted",))
-    assert svc.drop_dealt_with() == []
-    clock[0] += 15
+    clock[0] += 31
     assert svc.drop_dealt_with() == ["Lunch"] and svc.outbox.pending() == []
 
 
@@ -399,13 +396,50 @@ async def test_the_open_page_and_the_activity_log_notice(web, monkeypatch, clock
         await signed_in(c)
         uid = queue(mail)["draft"]["uid"]
         first = (await c.get("/dashboard/state.json")).json()
-        assert first["waiting"] == 1
+        assert first["waiting"] == 1 and first["ids"] == [f"mail:{mail.outbox.pending()[0].id}"]
         imap.msgs[("Drafts", uid)] = (b"", (b"\\Deleted",))
         for _ in range(2):
             clock[0] += 15
             state = (await c.get("/dashboard/state.json")).json()
-        assert state["waiting"] == 0 and state["v"] != first["v"] and sent == []
+        assert state["waiting"] == 0 and state["ids"] == [] and state["v"] != first["v"] and sent == []
         assert "removed “Hello” from the waiting requests" in (await c.get("/dashboard/activity")).text
+
+
+@pytest.mark.parametrize("path", ["/dashboard", "/dashboard/approvals"])
+@pytest.mark.parametrize("how", ["draft left behind", "draft gone"])
+async def test_a_page_opened_later_does_not_offer_what_was_already_sent_from_mail(web, monkeypatch, clock, path, how):  # noqa: F811
+    app, mcp, _, _ = web(DRAFT_WHILE_WAITING="true")
+    mail = mcp._icloud_dashboard.sources["mail"].mail
+    mail.fake = FakeIMAP()
+    monkeypatch.setattr(MailService, "imap", lambda self, **kw: contextlib.nullcontext(mail.fake))
+    monkeypatch.setattr(MailService, "resolve_folder", lambda self, c, n: {"sent": "Sent Messages", "drafts": "Drafts", "trash": "Deleted Messages"}.get(n.lower(), n))
+    async with client(app) as c:
+        await signed_in(c)
+        r = queue(mail)
+        row = f'data-key="mail:{r["outbox_id"]}"'
+        assert row in (await c.get(path)).text
+        if how == "draft gone":
+            remove(mail, r)
+        else:
+            sent_from_app(mail)
+        clock[0] += 60
+        assert row in (await c.get(path, headers={"x-live": "1"})).text             # the page's own refresh relies on the poll
+        page = (await c.get(path)).text
+        assert row not in page and "1 waiting" not in page and mail.outbox.pending() == []
+
+
+async def test_a_slow_mailbox_does_not_hold_the_page_up(web, monkeypatch):  # noqa: F811
+    import icloud_mcp.dashboard as dash
+    app, mcp, _, _ = web()
+    go = threading.Event()
+    monkeypatch.setattr(dash, "_LOOK_FIRST", 0.05)
+    monkeypatch.setattr(mcp._icloud_dashboard, "tidy", lambda: go.wait(20))
+    async with client(app) as c:
+        await signed_in(c)
+        try:
+            assert (await c.get("/dashboard")).status_code == 200 and not go.is_set()
+        finally:
+            go.set()
 
 
 # ------------------------------------------------------------------ sent from a mail app that leaves the draft behind

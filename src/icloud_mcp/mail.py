@@ -94,6 +94,7 @@ class DraftGone(MailError):
 
 
 DEALT_WITH_SECONDS = 10         # see MailService.drop_dealt_with
+NEW_DRAFT_SECONDS = 30          # a draft younger than this may not have shown up on every connection yet
 SENT_LOOK_BACK = 200            # how many of the newest messages in Sent are compared with a waiting one
 SIMILAR_SENT = "Since this was queued, you sent a message with the same subject to the same people, but with another text."
 _OUR_MESSAGE_ID = re.compile(r"<\d{11,}\.\d+\.\d+@")        # email.utils.make_msgid: mail apps use other forms
@@ -794,7 +795,6 @@ class MailService:
         self._smtp: tuple[smtplib.SMTP, float] | None = None                     # (logged-in connection, last used)
         self._contexts_lock = threading.Lock()
         self._dealt_with_lock = threading.Lock()
-        self._missing: dict[str, float] = {}      # waiting messages whose draft was not there at the last look, and since when
         self._looked_at = float("-inf")
         self._judged: dict[tuple[str, int], bool] = {}      # (waiting message, uid in Sent) -> whether that one carries its text
         self._similar: set[str] = set()                     # waiting messages the owner is warned about: see _sent_from_mail
@@ -1982,14 +1982,13 @@ class MailService:
 
     def drop_dealt_with(self) -> list[str]:
         """Take waiting messages off the queue whose draft the owner sent, changed or deleted in Mail, and return their subjects.
-        For the approval pages, which ask every few seconds while they are open. release() makes the same checks before it sends,
-        so this only tidies the page. A message found in Sent goes at once. A draft counts as gone when two looks at least
-        DEALT_WITH_SECONDS apart both miss it, because a new one can take a moment to show up on every connection."""
-        now = time.monotonic()
+        For the approval pages, which ask when they are opened and every few seconds while they are open, but look at most once in
+        DEALT_WITH_SECONDS. release() makes the same checks before it sends, so this only tidies the page. A draft that was saved
+        less than NEW_DRAFT_SECONDS ago is not called gone yet, because it can take a moment to show up on every connection."""
+        now, asked = time.monotonic(), time.time()
         waiting = [(q, d) for q in self.outbox.pending() if (d := self._draft_of(q))]
         with self._dealt_with_lock:
             ids = {q.id for q, _ in waiting}
-            self._missing = {i: t for i, t in self._missing.items() if i in ids}
             self._judged = {k: v for k, v in list(self._judged.items()) if k[0] in ids}
             self._similar &= ids
             if not waiting or now - self._looked_at < DEALT_WITH_SECONDS:
@@ -2013,12 +2012,10 @@ class MailService:
                         self._trash_leftover(c, d)
         except Exception as e:  # noqa: BLE001 - the next look tries again
             log.info("Could not check the drafts of waiting messages: %s", type(e).__name__)
-        with self._dealt_with_lock:
-            missing = {q.id for q, d in waiting if (at := there.get((d["folder"], d.get("uidvalidity")))) is not None and d["uid"] not in at}
-            self._missing = {i: t for i, t in self._missing.items() if i in missing}
-            for q, _ in waiting:
-                if q.id in missing and now - self._missing.setdefault(q.id, now) >= DEALT_WITH_SECONDS and self.outbox.claim(q.id):
-                    dropped.append(q)
+        for q, d in waiting:
+            at = there.get((d["folder"], d.get("uidvalidity")))
+            if at is not None and d["uid"] not in at and asked - q.created_at >= NEW_DRAFT_SECONDS and self.outbox.claim(q.id):
+                dropped.append(q)
         return [str(email.message_from_bytes(q.raw, policy=policy.default)["Subject"] or "(no subject)") for q in dropped]
 
     def discard(self, item_id: str) -> str:
