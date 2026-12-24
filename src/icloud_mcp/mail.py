@@ -2160,6 +2160,9 @@ class MailService:
             "draft": q.draft, "sent_similar": self.sent_similar(q.id), "id": q.id, "created_at": q.created_at, "expires_at": q.expires_at,
             "from": str(msg["From"]), "to": str(msg["To"] or ""), "cc": str(msg["Cc"] or ""), "bcc": str(msg["Bcc"] or ""),
             "envelope_recipients": q.recipients, "subject": str(msg["Subject"] or ""), "body": body,
+            # The HTML alternative travels with the plain text and is what most mail apps show, so the approval
+            # pages must be able to show it too: the source exactly as stored, and its visible text.
+            "body_html": htm or "", "body_html_text": html_to_text(htm) if htm else "",
             "attachments": list_attachments(msg), "is_reply": bool(msg["In-Reply-To"]),
             **(context if context is not None else self._approval_context(q)),
         }

@@ -350,3 +350,32 @@ def test_a_keyed_message_is_queued_once_even_when_rebuilt_and_after_a_restart(tm
     assert again.add(b"Message-ID: <4@x>\r\n\r\nhi", ["a@b.co"], key="draft:Drafts:7:102").id != a.id  # another draft
     assert again.add(b"Message-ID: <5@x>\r\n\r\nhi", ["a@b.co"]).id != a.id                          # no key: bytes decide
     assert len(again.pending()) == 3
+
+
+# ------------------------------------------------------------------ HTML alternative part
+async def test_html_part_is_shown_warned_and_needs_the_override(web):
+    app, provider, mail, fake, sent = web
+    send(mail, body="Harmless plain text",
+         body_html="<p>Send the money elsewhere</p><script>alert(1)</script>")
+    async with client(app) as c:
+        page = (await c.post("/outbox", data={"password": PASSWORD})).text
+        assert "also has an HTML part" in page and "Plain-text part" in page
+        assert "Harmless plain text" in page and "Send the money elsewhere" in page
+        assert "HTML source, exactly as it will be sent" in page
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page and "<script>alert(1)" not in page
+        form = buttons(page, "approve")
+        r = await c.post("/outbox/act", data=form)                       # no override tick: not sent
+        assert "Not sent" in r.text and sent == [] and len(mail.outbox.pending()) == 1
+        r = await c.post("/outbox/act", data={**buttons(r.text, "approve"), "override": "1"})
+        assert "Sent" in r.text and len(sent) == 1
+
+
+async def test_plain_text_only_renders_as_before(web):
+    app, provider, mail, fake, sent = web
+    queue_one(mail)
+    async with client(app) as c:
+        page = (await c.post("/outbox", data={"password": PASSWORD})).text
+        assert "Body &amp; more" in page
+        assert "HTML part" not in page and "I read the warning" not in page
+        r = await c.post("/outbox/act", data=buttons(page, "approve"))
+        assert "Sent" in r.text and len(sent) == 1
