@@ -3,6 +3,23 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
+## Unreleased
+
+- **A line separator in a name or subject no longer breaks the activity log.** A text with U+2028, U+2029 or U+0085 in it split its
+  line in two when the log was read: the entry was missing on the Activity page, which said the log had been changed.
+
+- **The activity log can also record what agents read.** `AUDIT_READS=true` (off by default) writes one line for each tool call that
+  only reads: the app, the tool, where it looked, what it asked for and the subjects of the messages it opened, never their text.
+  What it asked for can be search words, an address, an iMessage chat, a person or place in Photos, a Drive path, or which health
+  figures and dates. For Maps the line does not say which place, and the clock and the two diagnostics are left out. These lines go to
+  `DATA_DIR/reads.jsonl`, are kept for `AUDIT_KEEP_DAYS` and have their own filter on the Activity page; the other lists and the
+  Overview do not change.
+
+- **Old activity entries go on time.** They were dropped only when a new one was written, so on a quiet server, or with
+  `AUDIT_LOG=false`, they stayed longer than `AUDIT_KEEP_DAYS`. The server now looks every hour.
+- **The Activity page opens faster when the log is long.** It checks the entries added since the last look, and all of them again
+  when an older one was changed.
+
 ## 0.14.1
 
 - **The server.json description fits the MCP Registry again.** The 0.14.0 description named every area and ran to 130 characters, over the registry's 100-character limit, so the registry refused the 0.14.0 publish and kept 0.13.0 as its latest. The description now names the same areas within the limit. Nothing else changes: 0.14.1 is 0.14.0 with this fix.

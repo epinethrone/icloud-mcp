@@ -3,7 +3,8 @@
 Every write an agent makes through a tool, every approval and discard on the dashboard, every owner sign-in (and failed
 attempt), new and removed passkeys, signed-out apps and changed settings land here as one JSON line. It records names and
 addresses, never message bodies, passwords or tokens. The log lives in DATA_DIR/audit.jsonl (mode 600) and keeps
-AUDIT_KEEP_DAYS days (90 by default).
+AUDIT_KEEP_DAYS days (90 by default). With AUDIT_READS=true a second log of the same kind, DATA_DIR/reads.jsonl, gets one line for
+each tool call that only reads: where an agent looked, what it asked for and the subjects of the messages it opened, never their text.
 
 Each entry carries the hash of the entry before it, so a line changed or removed after it was written breaks the chain, and
 the dashboard says so. That is tamper evidence for the file, not a defence against someone who can rewrite the whole file:
@@ -23,6 +24,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 FILE = "audit.jsonl"
+READS_FILE = "reads.jsonl"    # apart from FILE: there are many reads, and FILE is read in full for every page that shows it
 _GENESIS = "0" * 64
 _MAX_TEXT = 200          # longest single value kept in an entry (a subject, an event title)
 
@@ -45,13 +47,16 @@ def _digest(prev: str, entry: dict[str, Any]) -> str:
 class AuditLog:
     """Append-only, one process. `record` never raises: a full disk must not turn into a failed send or a failed sign-in."""
 
-    def __init__(self, data_dir: str, keep_days: int = 90, enabled: bool = True):
-        self.path = Path(data_dir) / FILE
+    reads: AuditLog | None = None        # AUDIT_READS: the log of what agents searched and read (set in create_server)
+
+    def __init__(self, data_dir: str, keep_days: int = 90, enabled: bool = True, file: str = FILE):
+        self.path = Path(data_dir) / file
         self.keep_days = max(1, keep_days)
         self.enabled = enabled
         self._lock = threading.Lock()
         self._last = self._tail_hash()
         self._pruned_at = 0.0
+        self._walked: tuple[int, bytes, int, str | None, float | None] = (0, hashlib.sha256().digest(), 0, None, None)    # see verify
 
     def _tail_hash(self) -> str:
         try:
@@ -90,12 +95,26 @@ class AuditLog:
         except Exception as e:  # noqa: BLE001  -- logging must never break the action it records
             log.warning("Could not write the activity log: %s", type(e).__name__)
 
+    def _lines(self, raw: bytes | None = None) -> list[str]:
+        """The file as lines of text, for the page, the pruning and verify() alike: what one of them cannot read, none can. json.loads
+        would also take bytes, and then guesses the encoding, so a line the page leaves out could still pass as unchanged."""
+        raw = self.path.read_bytes() if raw is None else raw
+        # not splitlines(): that also splits at U+2028, U+2029 and U+0085, which JSON may carry as they are inside a text
+        return [x for x in raw.decode("utf-8", "replace").replace("\r", "\n").split("\n") if x.strip()]
+
+    def prune_hourly(self, _now: float = 0.0) -> None:
+        """Run by the keep-alive ticker, so old entries also go while nothing is recorded, or after a log was turned off."""
+        for x in (self, self.reads):
+            if x is not None and time.time() - x._pruned_at > 3600:
+                with x._lock:
+                    x._prune()
+
     def _prune(self) -> None:
         """Drop entries older than keep_days. The first kept entry still names the hash of the one before it; verify() starts there."""
         self._pruned_at = time.time()
         cutoff = time.time() - self.keep_days * 86400
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            lines = self._lines()
         except OSError:
             return
         keep = []
@@ -116,7 +135,7 @@ class AuditLog:
     def entries(self, limit: int = 200, kinds: tuple[str, ...] = ()) -> list[dict[str, Any]]:
         """The newest entries first. kinds filters by action prefix ('approval.', 'signin.')."""
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            lines = self._lines()
         except OSError:
             return []
         out = []
@@ -133,20 +152,31 @@ class AuditLog:
         return out
 
     def verify(self) -> dict[str, Any]:
-        """Walk the chain. ok=False names the first line that does not match: changed, removed or inserted after writing."""
+        """Walk the chain. ok=False names the first line that does not match: changed, removed or inserted after writing.
+        The part that was walked before is not walked again while its bytes are the same: one hash tells, and with 100,000 reads in
+        the log the walk takes seconds."""
         try:
-            lines = [x for x in self.path.read_text(encoding="utf-8").splitlines() if x.strip()]
+            with self._lock:                 # not in the middle of an entry being written
+                raw = self.path.read_bytes()
         except OSError:
             return {"ok": True, "entries": 0, "since": None}
-        prev, since = None, None
-        for n, line in enumerate(lines, 1):
+        size, digest, done, prev, since = self._walked
+        seen = hashlib.sha256(memoryview(raw)[:size])
+        if seen.digest() != digest:          # pruned, or changed after it was walked: from the start
+            size, done, prev, since, seen = 0, 0, None, None, hashlib.sha256()
+        lines = self._lines(raw[size:])
+        total = done + len(lines)
+        for n, line in enumerate(lines, done + 1):
             try:
                 e = json.loads(line)
             except ValueError:
-                return {"ok": False, "entries": len(lines), "broken_at": n, "since": since}
+                return {"ok": False, "entries": total, "broken_at": n, "since": since}
             if prev is None:                 # the oldest kept entry: its predecessor may have been pruned
                 prev, since = e.get("prev", _GENESIS), e.get("t")
             if e.get("prev") != prev or _digest(prev, e) != e.get("h"):
-                return {"ok": False, "entries": len(lines), "broken_at": n, "since": since}
+                return {"ok": False, "entries": total, "broken_at": n, "since": since}
             prev = e["h"]
-        return {"ok": True, "entries": len(lines), "since": since}
+        if raw.endswith(b"\n"):              # else the next entry would be written on the same line as the last
+            seen.update(memoryview(raw)[size:])
+            self._walked = (len(raw), seen.digest(), total, prev, since)
+        return {"ok": True, "entries": total, "since": since}

@@ -1509,6 +1509,7 @@ class MailService:
             found = hidden_text(htm)[0] if htm else ""
             out["hidden_text"] = ({"notice": HIDDEN_NOTICE, "text": found[:4000], **({"truncated": True} if len(found) > 4000 else {})}
                                   if found else {"text": "", "note": "Nothing with words was hidden in this message."})
+        callctx.opened(out["subject"])
         return out
 
     @_retrying
@@ -1520,6 +1521,7 @@ class MailService:
             folder = self.resolve_folder(c, folder)
             raw, _flags, _internal, uv, _ = self._fetch_readable(c, folder, uid, uidvalidity=uidvalidity, want_body=_booking_body)
         out = extract(raw)
+        callctx.opened(out.get("subject"))
         found = warnings_for(out.get("subject"), json.dumps(out.get("items"), ensure_ascii=False))
         return {"notice": UNTRUSTED_NOTICE, "folder": folder, "uid": uid, **({"uidvalidity": uv} if uv is not None else {}), **out,
                 **({"safety_warnings": found} if found else {})}
@@ -1541,6 +1543,7 @@ class MailService:
         msg = mailparts.parse(root, raw) if raw else None
         if msg is None:
             return None
+        callctx.opened(_hdr(msg, "Subject"))
         parts = iter_attachment_parts(msg)
         if not 0 <= index < len(parts):
             return None, len(parts)
@@ -1563,7 +1566,9 @@ class MailService:
                 found = self._attachment_part(c, folder, uv, uid, index)
             if found is None:                                            # unusual structure: read the whole message, as before
                 raw, _, _, _ = self._fetch_raw(c, folder, uid, uidvalidity=uidvalidity)
-                parts = iter_attachment_parts(email.message_from_bytes(raw, policy=policy.default))
+                msg = email.message_from_bytes(raw, policy=policy.default)
+                callctx.opened(_hdr(msg, "Subject"))
+                parts = iter_attachment_parts(msg)
                 found = (parts[index], len(parts)) if 0 <= index < len(parts) else (None, len(parts))
         part, count = found
         if part is None:
@@ -1596,7 +1601,9 @@ class MailService:
             refs = (hdr.text("References") or "").split()
             root = (refs[0] if refs else None) or hdr.text("In-Reply-To") or hdr.text("Message-ID")
             if not root:
-                return {"notice": UNTRUSTED_NOTICE, "root_message_id": None, "messages": self._summaries(c, folder, [uid], uv)}
+                alone = self._summaries(c, folder, [uid], uv)
+                callctx.opened(*(m.get("subject") for m in alone))
+                return {"notice": UNTRUSTED_NOTICE, "root_message_id": None, "messages": alone}
             folders = [folder]
             for alias in ("INBOX", "sent"):
                 with contextlib.suppress(MailError):
@@ -1616,6 +1623,7 @@ class MailService:
                     continue
                 seen_ids.add(key)
                 unique.append(m)
+            callctx.opened(*(m.get("subject") for m in unique))
             return {"notice": UNTRUSTED_NOTICE, "root_message_id": root, "count": len(unique), "messages": unique}
 
     # -- people you correspond with ------------------------------------------------------
