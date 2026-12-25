@@ -58,7 +58,8 @@ def _sorted_uids(uids: Iterable[int]) -> list[int]:
 
 def uid_set(uids: Iterable[int]) -> bytes:
     """An IMAP uid set naming exactly these uids: sorted, deduplicated, and a run a:b only where every uid from a to b is in the
-    list. A set never covers a gap, since a uid in a gap may be another message."""
+    list. A set never covers a gap, since a uid in a gap may be another message. Not for fetch: imapclient reads its uids back as
+    numbers (since 4.0), so fetch takes the chunk itself."""
     parts: list[str] = []
     start = prev = 0
     for u in _sorted_uids(uids):
@@ -135,7 +136,7 @@ def _message_ids(c: Any, uids: list[int]) -> dict[int, str]:
     out: dict[int, str] = {}
     for chunk in uid_chunks(uids):
         want = set(chunk)
-        for uid, d in c.fetch(uid_set(chunk), ["BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]"]).items():
+        for uid, d in c.fetch(chunk, ["BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]"]).items():
             raw = next((v for k, v in d.items() if isinstance(k, bytes) and k.startswith(b"BODY[HEADER")), None)
             if uid in want and (mid := _Headers(raw).text("Message-ID")):
                 out[uid] = mid
@@ -203,7 +204,7 @@ def senders(mail: MailService, folder: str = "INBOX", *, days: int = 30, limit: 
         # Only the headers grouping needs, parsed once (no structure, size or per-message safety checks); newest first, as
         # the first message seen gives a sender's name and wins a tie for 'latest'.
         for chunk in reversed(list(uid_chunks(uids))):
-            data = c.fetch(uid_set(chunk), ["FLAGS", "INTERNALDATE", f"BODY.PEEK[HEADER.FIELDS ({_SENDER_FIELDS})]"])
+            data = c.fetch(chunk, ["FLAGS", "INTERNALDATE", f"BODY.PEEK[HEADER.FIELDS ({_SENDER_FIELDS})]"])
             for uid in reversed(chunk):
                 if not (d := data.get(uid)):
                     continue
