@@ -145,6 +145,11 @@ def test_a_company_or_domain_finds_everyone_there_most_active_first(mail):
     assert [m["address"] for m in r["matches"]] == ["l.whitfield@clinic.example", "a.ward@clinic.example"] and all(m["match"] == "exact" for m in r["matches"])
 
 
+def test_the_owners_other_addresses_are_not_listed_either(mail, monkeypatch):
+    monkeypatch.setitem(INBOX, 7, (header(frm="Me <me@me.com>", to="me@icloud.com"), D(9, 5)))
+    assert mail[0].find_correspondents("me@me.com")["matches"] == []
+
+
 def test_the_owner_is_never_listed_and_unknowns_return_a_hint(mail):
     svc, _ = mail
     assert all(m["address"] != "me@icloud.com" for m in svc.find_correspondents("me")["matches"])

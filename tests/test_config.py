@@ -64,3 +64,8 @@ def test_the_origins_match_the_sign_in_clients(good):
             r = client.post("/mcp", json=body, headers={**headers, "Origin": origin})
             assert r.status_code == 200, (origin, r.status_code, r.text[:200])
         assert client.post("/mcp", json=body, headers={**headers, "Origin": "https://evil.example"}).status_code == 403
+
+
+def test_the_apple_forms_of_one_mailbox_are_all_the_owner(good):
+    own = dataclasses.replace(good, owner_addresses=("alias@example.com",)).own_addresses
+    assert own == {"me@icloud.com", "me@me.com", "me@mac.com", "alias@example.com"}

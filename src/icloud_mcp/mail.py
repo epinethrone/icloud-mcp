@@ -143,6 +143,26 @@ def _dedupe(pairs: list[tuple[str, str]], exclude: set[str] | None = None) -> li
     return out
 
 
+_DELIVERY_HEADERS = ("original-recipient", "delivered-to", "x-original-to", "envelope-to")     # iCloud writes the first
+
+
+def _delivered_to(msg: email.message.Message) -> str | None:
+    """The address the mailbox's own server says it delivered a message to; None when it does not say. Every server puts its lines
+    above the ones already there, so this reads down to the topmost Received and no further: what follows came with the message,
+    and whoever sent it could have written it."""
+    for name, value in msg.raw_items():
+        name, value = name.lower(), " ".join(str(value).split())
+        if name == "received":
+            # "from <the name the other side gave> by <this server> ... for <address>; date". Some servers also write the sender's
+            # address after "by" (Exim, Dovecot), and that can say anything, so only a "for" right before the date counts, with at
+            # most a remark in between that holds no address.
+            m = re.search(r'\bfor <?([^\s<>;"()@]+@[^\s<>;"()@]+)>?(?:\s*\([^()"<>@]*\))*\s*;[^;]*$', value.rpartition(" by ")[2])
+            return m[1] if m else None
+        if name in _DELIVERY_HEADERS and (found := [x for x in re.split(r"[\s<>;]+", value) if "@" in x]):        # iCloud: "rfc822;address"
+            return found[0]
+    return None
+
+
 def _hdr(msg: email.message.Message, name: str) -> str | None:
     try:
         v = msg.get(name)
@@ -462,25 +482,28 @@ def build_reply(
     signature: str = "",
     attachments: list[dict[str, Any]] | None = None,
     max_attachment_bytes: int = 5 * 1024 * 1024,
+    own: set[str] | None = None,
 ) -> EmailMessage:
+    """own: every address of the owner. They are left out of the recipients worked out here; one passed in `to` or `cc` stays."""
     me = sender[1].lower()
+    mine = {me} | {a.lower() for a in own or ()}
     orig_from = parse_addrs(original.get_all("From", []))
     orig_to = parse_addrs(original.get_all("To", []))
     orig_cc = parse_addrs(original.get_all("Cc", []))
     reply_to = parse_addrs(original.get_all("Reply-To", [])) or orig_from
+    others = _dedupe(orig_to, exclude=mine)
 
     if to:
         rcpt_to = to
-    elif orig_from and all(a.lower() == me for _, a in orig_from):
-        rcpt_to = orig_to  # replying to a message I sent: continue to the same people
+    elif orig_from and all(a.lower() in mine for _, a in orig_from) and (others or not orig_to):
+        rcpt_to = orig_to  # replying to a message I sent: continue to the same people (one I sent to myself: back to its sender)
     else:
         rcpt_to = reply_to
-    rcpt_cc: list[tuple[str, str]] = []
     if reply_all:
-        rcpt_to = _dedupe(rcpt_to + orig_to, exclude={me})
-        rcpt_cc = _dedupe(orig_cc, exclude={me} | {a.lower() for _, a in rcpt_to})
+        rcpt_to = _dedupe(rcpt_to + others)
+    rcpt_to = _dedupe(rcpt_to, exclude={me} if to else mine) or rcpt_to
+    rcpt_cc = _dedupe(orig_cc, exclude=mine | {a.lower() for _, a in rcpt_to}) if reply_all else []
     rcpt_cc = _dedupe(rcpt_cc + (cc or []), exclude={me} | {a.lower() for _, a in rcpt_to})
-    rcpt_to = _dedupe(rcpt_to, exclude={me}) or rcpt_to
     if not rcpt_to:
         raise MailError("Could not determine a recipient for the reply; pass 'to' explicitly.")
 
@@ -994,6 +1017,45 @@ class MailService:
     @property
     def sender(self) -> tuple[str, str]:
         return (self.s.display_name, self.s.email_address)
+
+    @property
+    def senders(self) -> dict[str, str]:
+        """Every address mail may be sent from, by its lower-case form: ICLOUD_EMAIL_ADDRESS and SENDER_ADDRESSES."""
+        return {a.lower(): a for a in (*self.s.sender_addresses, self.s.email_address)}
+
+    def _chosen_sender(self, address: str | None) -> tuple[str, str] | None:
+        """The owner's address an agent asked for by name, or None when it asked for none."""
+        if address is None or not address.strip():
+            return None
+        if own := self.senders.get(address.strip().lower()):
+            return (self.s.display_name, own)
+        raise MailError(f"The owner does not send from {address.strip()[:100]!r}. Use one of: {', '.join(self.senders.values())}. Or omit from_address.")
+
+    def _sender_for_reply(self, original: EmailMessage) -> tuple[str, str]:
+        """The owner's address the message was sent to, so an answer comes from the address the other person wrote to. Where the
+        mailbox's own server says which one that was, nothing else counts: anyone can put an address they only guessed in To, and
+        an answer from it would tell them they guessed right. A message without a Received line was never delivered: it is the
+        owner's own, from Sent or Drafts, and goes on from the address it came from. The result is always one of `senders`."""
+        def named(*headers: str) -> list[str]:
+            return [a for h in headers for _, a in parse_addrs(original.get_all(h, []))]
+
+        if delivered := _delivered_to(original):
+            found = [delivered]
+        else:
+            found = named("To", "Cc") if "Received" in original else named("From", "To", "Cc")
+        address = next((self.senders[a.lower()] for a in found if a.lower() in self.senders), self.s.email_address)
+        return (self.s.display_name, address)
+
+    def _envelope_sender(self, msg: EmailMessage) -> str:
+        """The address the message is from, refused unless it is exactly one the owner sends from. Without SENDER_ADDRESSES the
+        envelope is always the account's own address and the mail server judges the From header, as before."""
+        if not self.s.sender_addresses:
+            return self.s.email_address
+        froms = [a for _, a in parse_addrs(msg.get_all("From", []))]
+        if len(froms) != 1 or froms[0].lower() not in self.senders:
+            raise MailError(f"Not sent: the From address ({', '.join(froms) or 'none'}) is not one this server sends from. "
+                            f"Allowed: {', '.join(self.senders.values())}.")
+        return self.senders[froms[0].lower()]
 
     # -- reading ---------------------------------------------------------------
     def health(self) -> dict[str, Any]:
@@ -1622,7 +1684,7 @@ class MailService:
     def _scan_people(self, deep: bool) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
         """Read only the From/To/Cc headers of recent (or all) messages in INBOX and Sent and tally who is on them."""
         limits = {"INBOX": (None if deep else _SCAN_INBOX), "sent": (None if deep else _SCAN_SENT)}
-        me = (self.s.email_address or "").lower()
+        own = self.s.own_addresses
         people: dict[str, dict[str, Any]] = {}
         scanned = {"inbox": 0, "sent": 0, "inbox_total": 0, "sent_total": 0}
         with self.imap() as c:
@@ -1644,7 +1706,7 @@ class MailService:
                         for header, field in (("From", "from_them"), ("To", "to_them"), ("Cc", "to_them")):
                             for name, addr in hdr.addrs(header):
                                 a = addr.lower()
-                                if a == me:
+                                if a in own:
                                     continue
                                 p = people.setdefault(a, {"names": Counter(), "from_them": 0, "to_them": 0, "last": None})
                                 p[field] += 1
@@ -1723,6 +1785,7 @@ class MailService:
 
     # -- sending -----------------------------------------------------------------
     def _check_recipients(self, msg: EmailMessage) -> list[str]:
+        self._envelope_sender(msg)                  # refuses a From address the owner does not send from
         addrs = [a for _, a in parse_addrs([str(v) for h in ("To", "Cc", "Bcc") for v in msg.get_all(h, [])])]
         addrs = list(dict.fromkeys(a for a in addrs))
         if not addrs:
@@ -1784,7 +1847,7 @@ class MailService:
                 if self._smtp is None:
                     self._smtp = (self._smtp_open(), time.monotonic())
                 conn = self._smtp[0]
-                refused = conn.send_message(msg, from_addr=self.s.email_address, to_addrs=recipients)
+                refused = conn.send_message(msg, from_addr=self._envelope_sender(msg), to_addrs=recipients)
                 self._smtp = (conn, time.monotonic())
                 return refused
             except smtplib.SMTPAuthenticationError as e:
@@ -1806,6 +1869,7 @@ class MailService:
             "subject": str(msg["Subject"]),
             "to": addrs_json(parse_addrs(msg.get_all("To", []))),
             "cc": addrs_json(parse_addrs(msg.get_all("Cc", []))),
+            **({"from": addrs_json(parse_addrs(msg.get_all("From", [])))} if self.s.sender_addresses else {}),
         }
 
     def _queue_checked(self, msg: EmailMessage, followup: dict[str, Any] | None = None, key: str | None = None) -> dict[str, Any]:
@@ -2016,12 +2080,13 @@ class MailService:
             self.outbox.restore(q)  # not sent: keep it so the owner can retry or discard
             raise
 
-    def send(self, *, to, subject, body, body_html=None, cc=None, bcc=None, attachments=None, draft=False) -> dict[str, Any]:
+    def send(self, *, to, subject, body, body_html=None, cc=None, bcc=None, attachments=None, draft=False,
+             from_address: str | None = None) -> dict[str, Any]:
         to_p, cc_p, bcc_p = parse_recipients(to, "to"), parse_recipients(cc, "cc"), parse_recipients(bcc, "bcc")
         if not to_p and not draft:
             raise MailError("'to' must contain at least one valid email address.")
         msg = build_message(
-            sender=self.sender, to=to_p, cc=cc_p, bcc=bcc_p, subject=subject, text=body, html=body_html,
+            sender=self._chosen_sender(from_address) or self.sender, to=to_p, cc=cc_p, bcc=bcc_p, subject=subject, text=body, html=body_html,
             signature=self.s.signature, attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
         )
         if not draft and self.s.allow_send and self.s.require_approval and not self.s.local_mode:
@@ -2036,7 +2101,7 @@ class MailService:
             raw, _, _, uv, _ = self._fetch_readable(c, folder, uid, readonly=False, uidvalidity=uidvalidity)   # a skeleton quotes the same
             original = email.message_from_bytes(raw, policy=policy.default)
             msg = build_reply(
-                original, sender=self.sender, body=body, body_html=body_html, reply_all=reply_all, quote=quote,
+                original, sender=self._sender_for_reply(original), own=self.s.own_addresses, body=body, body_html=body_html, reply_all=reply_all, quote=quote,
                 to=parse_recipients(to, "to"), cc=parse_recipients(cc, "cc"), bcc=parse_recipients(bcc, "bcc"), signature=self.s.signature,
                 attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
             )
@@ -2046,7 +2111,7 @@ class MailService:
             return _with_layout(result, body)
 
     def forward(self, folder: str, uid: int, to, *, note: str = "", note_html=None, cc=None, bcc=None, include_attachments=True, attachments=None, draft=False,
-                uidvalidity: int | None = None) -> dict[str, Any]:
+                uidvalidity: int | None = None, from_address: str | None = None) -> dict[str, Any]:
         with self.imap() as c:
             folder = self.resolve_folder(c, folder)
             if include_attachments:                                           # the attachments' bytes go out again
@@ -2058,7 +2123,7 @@ class MailService:
             if not to_p and not draft:
                 raise MailError("'to' must contain at least one valid email address.")
             msg = build_forward(
-                original, sender=self.sender, to=to_p, note=note, note_html=note_html, cc=parse_recipients(cc, "cc"), bcc=parse_recipients(bcc, "bcc"),
+                original, sender=self._chosen_sender(from_address) or self.sender, to=to_p, note=note, note_html=note_html, cc=parse_recipients(cc, "cc"), bcc=parse_recipients(bcc, "bcc"),
                 signature=self.s.signature, include_attachments=include_attachments, attachments=attachments,
                 max_attachment_bytes=self.s.max_attachment_bytes,
             )
@@ -2259,7 +2324,7 @@ class MailService:
 
     def update_draft(self, uid: int, *, folder: str = "Drafts", uidvalidity: int | None = None, to=None, cc=None, bcc=None,
                      subject: str | None = None, body: str | None = None, body_html: str | None = None,
-                     attachments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                     attachments: list[dict[str, Any]] | None = None, from_address: str | None = None) -> dict[str, Any]:
         """Change a saved draft. Fields left out keep their current value. The new draft is saved first and only then does the
         old one go to Trash, so a failure never loses it."""
         with self.imap() as c:
@@ -2277,8 +2342,11 @@ class MailService:
                 attachments = [{"filename": p.get_filename() or "attachment", "content_type": p.get_content_type(),
                                 "content_base64": base64.b64encode(p.get_payload(decode=True) or b"").decode()}
                                for p in iter_attachment_parts(old)]
+            was = [a.lower() for _, a in keep("From")]
+            sender = self._chosen_sender(from_address) or (
+                (self.s.display_name, self.senders[was[0]]) if len(was) == 1 and was[0] in self.senders else self.sender)
             new = build_message(
-                sender=self.sender, to=to_p, cc=cc_p, bcc=bcc_p, subject=subject if subject is not None else str(old["Subject"] or ""),
+                sender=sender, to=to_p, cc=cc_p, bcc=bcc_p, subject=subject if subject is not None else str(old["Subject"] or ""),
                 text=text, html=htm, signature=signature, attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
                 in_reply_to=str(old["In-Reply-To"]) if old["In-Reply-To"] else None,
                 references=str(old["References"]) if old["References"] else None,
