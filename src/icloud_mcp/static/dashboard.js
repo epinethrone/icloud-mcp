@@ -2,7 +2,8 @@
 // Every page works without this file; it only makes them quicker:
 //   - every 15 seconds while the page is visible it asks /dashboard/state.json what is waiting; when that changed, it updates
 //     the counts, and on Overview and Approvals loads the page's own address (<main data-live>) again in the background and
-//     swaps in its content. It never reloads or re-requests the address a form was posted to.
+//     swaps in its content. A request that left is crossed out at once, its buttons off. It never reloads or re-requests the
+//     address a form was posted to.
 //   - Send posts the request at once and shows the result above the list
 //   - Discard waits 5 seconds with Undo before it is sent, and as long as Undo has focus or the pointer is on it; hiding or
 //     leaving the page sends it right away
@@ -16,6 +17,7 @@
   var version = wrap ? wrap.getAttribute("data-v") : null;     // what the page was rendered with
   var lastOk = 0, online = true, timer = null, busyRetry = false, flushed = false, lastPointer = 0;
   var notice = null, noticeAt = 0;  // the result of the last action, kept across content swaps for a minute
+  var retry = null;              // a refresh put off because the page was in use
   var pending = null;            // a discard waiting for its 5 seconds: {data, row, timer}
 
   if ("serviceWorker" in navigator) {
@@ -175,7 +177,8 @@
 
   function refresh(force) {
     if (!$("main[data-live]")) return Promise.resolve();
-    if (busy(force)) { busyRetry = true; return Promise.resolve(); }
+    clearTimeout(retry);
+    if (busy(force)) { busyRetry = true; retry = setTimeout(refresh, 1000); return Promise.resolve(); }
     busyRetry = false;
     return fetch(home(), { headers: { "x-live": "1" }, credentials: "same-origin", cache: "no-store" }).then(function (r) {
       if (r.redirected || r.status === 401 || r.status === 403) { location.assign(home()); return; }   // signed out: let the server show sign-in
@@ -199,6 +202,8 @@
         version = s.v;
         showStatus();
         if (changed) setCount(s.waiting);
+        // nothing moves under the pointer, but what was dealt with elsewhere can no longer be sent from here
+        keys($("main")).forEach(function (k) { if (s.ids.indexOf(k) < 0) setGone(k, true); });
         if (changed || busyRetry || flushed) { var f = flushed; flushed = false; return refresh(f); }
       });
     }).catch(function () { online = false; showStatus(); });
@@ -365,8 +370,12 @@
       showToast(title);
       return;
     }
-    var buttons = $$("button", form), label = btn.textContent;
-    function again() { buttons.forEach(function (b) { b.disabled = false; }); btn.textContent = label; }
+    var buttons = $$("button", form), label = btn.textContent, tick = $("input[name=override]", form);
+    function again() {                   // not sent: the page is loaded again, which a ticked box would hold back; it may have a new warning
+      buttons.forEach(function (b) { b.disabled = false; });
+      btn.textContent = label;
+      if (tick) tick.checked = false;
+    }
     buttons.forEach(function (b) { b.disabled = true; });
     btn.textContent = "Sending…";
     post(data).then(function (res) {

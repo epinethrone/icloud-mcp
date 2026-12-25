@@ -3,6 +3,33 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
+## Unreleased
+
+- **A send that broke off is no longer offered for a second approval.** When the connection was lost after the message had been
+  handed to the mail server, it went back in the queue as "not sent", and approving it again could deliver it twice. It now
+  leaves the queue, a copy goes to Drafts, and the approval pages say for three days that it may or may not have gone out, also
+  when the server itself stopped in the middle of a send. Only a clear refusal, or a connection that never opened, puts it back.
+  An agent that sends directly gets the same answer instead of the advice to look in Sent.
+- **The approval page names a recipient the mail server refused** instead of listing everyone as sent to.
+- **A queue that cannot be saved stays as it was**, so a full disk no longer loses or resends a message, and a damaged
+  `outbox.json` is kept as `outbox.damaged` instead of being overwritten.
+- **`DRAFT_WHILE_WAITING` (off by default) also saves mail that waits for approval in Drafts**, so you can read, change or send it
+  in your mail app. Approving or discarding it moves the draft to Trash, `mail_update_draft` on that draft replaces the waiting
+  message, and a draft you sent, edited or deleted cancels it. The server looks for that by itself while such a message waits, every
+  minute at first and then ever less often, and when you open the dashboard. A draft that is missing in the first half minute may
+  only be slow to show up, so it cancels nothing yet.
+- **A saved draft that waits for approval (`mail_send_draft`) is checked just before it is sent**, with or without the setting: if
+  you sent, edited or deleted it in the meantime, the waiting copy is cancelled instead of going out as well.
+- **Both also notice a message you sent from a mail app that left the draft behind**: the server looks at what was added to Sent since
+  the message was queued (at most the newest 200) for the same subject, people, text and attachments. The same subject and people
+  with other text or attachments is a warning that needs a tick before it is sent. This is best effort: a message your mail app did
+  not save in Sent is not noticed.
+- **An agent cannot cancel a waiting message through its draft or through Sent.** Moving or deleting that draft is refused, also in
+  the moment the message is being queued, and so is moving mail into Sent while a message with a draft waits. What was in Sent
+  before the message was queued never counts.
+  `mail_update_draft` on a draft queued with `mail_send_draft` now replaces the waiting message; the old text used to stay in the
+  queue.
+
 ## 0.14.1
 
 - **The server.json description fits the MCP Registry again.** The 0.14.0 description named every area and ran to 130 characters, over the registry's 100-character limit, so the registry refused the 0.14.0 publish and kept 0.13.0 as its latest. The description now names the same areas within the limit. Nothing else changes: 0.14.1 is 0.14.0 with this fix.

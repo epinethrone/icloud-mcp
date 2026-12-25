@@ -296,7 +296,7 @@ In a new chat, ask *"Check my iCloud connection."* Your AI runs `icloud_check_he
 
 ### Approving outgoing mail
 
-With the default `SEND_REQUIRES_APPROVAL=true`, `mail_send_message`, `mail_reply_to_message` and `mail_forward_message` return `queued_for_owner_approval` and nothing leaves. Open `https://<your-host>/dashboard/approvals` (bookmark it, and only sign in there, never on a link an agent gives you), review the exact recipients and text, then approve or discard. Queued messages expire after `OUTBOX_TTL_SECONDS` (24 hours by default) and are released at most once. The older `https://<your-host>/outbox` address redirects to that page while the dashboard is on; with `DASHBOARD=false` it stays a page of its own and asks for the owner password on every visit.
+With the default `SEND_REQUIRES_APPROVAL=true`, `mail_send_message`, `mail_reply_to_message` and `mail_forward_message` return `queued_for_owner_approval` and nothing leaves. Open `https://<your-host>/dashboard/approvals` (bookmark it, and only sign in there, never on a link an agent gives you), review the exact recipients and text, then approve or discard. Queued messages expire after `OUTBOX_TTL_SECONDS` (24 hours by default) and are released at most once. If the mail server gives no clear answer during a send, nobody can tell whether the message went out: it is not offered for approval again, a copy goes to Drafts, and the page tells you for three days to check with the recipient. The older `https://<your-host>/outbox` address redirects to that page while the dashboard is on; with `DASHBOARD=false` it stays a page of its own and asks for the owner password on every visit.
 
 ### The dashboard
 
@@ -620,6 +620,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `ALLOW_SEND` | true | false = agents can only save drafts |
 | `SEND_REQUIRES_APPROVAL` | true | Queue outgoing mail for browser approval (locally: save it to Drafts). `false` sends directly: a prompt-injected agent can then send in one call, with no human check (injection = send) |
 | `OUTBOX_TTL_SECONDS`, `OUTBOX_MAX` | 86400, 20 | Queue lifetime and size |
+| `DRAFT_WHILE_WAITING` | false | Mail waiting for your approval is also saved in Drafts. Approving or discarding it moves the draft to Trash; if you send, edit or delete the draft in Mail, the waiting copy can no longer be sent. The server takes it off the queue by itself: it looks every minute in the first ten minutes, then ever less often (after five hours, every half hour), and when you open the dashboard. If the mail app leaves the draft behind, the server looks for the same message among what was added to Sent since (best effort). An agent can change such a draft, and the new version then waits, but cannot move or delete it |
 | `ALLOW_CALENDAR_INVITES` | false | Allow attendees (iCloud then emails invitations, updates and cancellations): `true` sends them as the agent makes the change, so a prompt-injected agent can invite in one call (injection = send); or `approve` to hold each such change for you on the dashboard |
 | `SEND_ALLOWLIST` | empty | Only these addresses or domains may receive mail (`@example.org,friend@example.com`) |
 | `MAX_RECIPIENTS` | 25 | Per message |

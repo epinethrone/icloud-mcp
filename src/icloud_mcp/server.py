@@ -33,6 +33,7 @@ from .auth import SCOPE, OwnerOAuthProvider, register_routes
 from .bridge import BridgeError, MacBridge, build_bridge_app, ensure_tls, start_bridge_listener
 from .cal import CalendarError, CalendarService, get_tz, too_frequent
 from .imessage import IMessageError, IMessageService
+from .keepalive import TICKER
 from .outbox import Outbox
 from .config import Settings
 from .contacts import ContactsError, ContactsService
@@ -710,6 +711,8 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                                  "smtp_connected": mail._smtp is not None}
         if s.allow_send and writable and s.require_approval and provider is not None:
             approval["mail"] = mail
+            mail.audit = _audit
+            TICKER.add(mail.look_by_itself)
 
         @tool(annotations=_READ)
         @_guard
@@ -970,7 +973,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 Errors:
                 - an unusable, disallowed or excess recipient, or an oversized attachment.
                 - a full approval queue: do not retry; tell the owner.
-                - an SMTP failure: check Sent before retrying, it may have gone out."""
+                - an SMTP failure: if the error says it may have gone out, ask the owner before sending again."""
                 return mail.send(to=to, subject=subject, body=body, body_html=body_html, cc=cc, bcc=bcc,
                                  attachments=_atts(attachments), draft=draft)
 
@@ -1040,7 +1043,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 Errors:
                 - 'No message with uid' or out-of-date uids: search again.
                 - an unusable or disallowed address.
-                - an SMTP failure: check Sent before retrying."""
+                - an SMTP failure: as for mail_send_message."""
                 return mail.forward(folder, uid, to, note=note, note_html=note_html, cc=cc, bcc=bcc,
                                     include_attachments=include_attachments, draft=draft, uidvalidity=uidvalidity)
 
@@ -1202,9 +1205,9 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - The new version is saved before the old one goes to Trash, so a failure never loses the draft.
                 - The old uid is dead afterwards: use the returned uid.
                 - Reply threading headers are kept.
-                - No recipient checks and no approval apply.
+                - No recipient checks or approval apply, unless the draft waits for approval: the new version then waits instead.
                 - Each call makes another version.
-                Returns: {status: draft_updated, folder, old_uid, old_draft, message_id, subject, to, cc, uid, uidvalidity}; when the server reports no new uid, a hint to find it with mail_search_messages replaces uid.
+                Returns: {status: draft_updated, folder, old_uid, old_draft, message_id, subject, to, cc, uid, uidvalidity}; when the server reports no new uid, a hint to find it with mail_search_messages replaces uid. For a draft that waits for approval: queued_for_owner_approval as in mail_send_message, plus uid, uidvalidity and replaced_outbox_id.
                 Errors:
                 - 'No message with uid' or out-of-date uids: search Drafts again.
                 - 'is not a saved draft', an unusable address, or an oversized attachment."""

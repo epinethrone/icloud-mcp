@@ -17,14 +17,16 @@ import html
 import logging
 import secrets
 import time
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from .auth import OwnerOAuthProvider, client_source
 from .config import Settings
-from .mail import MailService
+from .mail import SIMILAR_SENT, DraftGone, MailService, SendUnknown
 
 log = logging.getLogger(__name__)
 
@@ -81,8 +83,10 @@ HTML_PART_WARNING = ("This email also has an HTML part, and most mail apps show 
 
 def approval_warnings(d: dict[str, Any]) -> list[str]:
     """Everything about a queued email that needs a deliberate yes: warnings the original carried, recipients an
-    agent added, and an HTML part the plain text alone would not reveal."""
+    agent added, an HTML part the plain text alone would not reveal, and a similar message the owner sent since."""
     found = list((d.get("original") or {}).get("safety_warnings") or [])
+    if d.get("sent_similar"):
+        found.append(SIMILAR_SENT)
     if d.get("agent_added_recipients"):
         found.append("A recipient's address was added to a contact by an agent, not by you.")
     if d.get("body_html"):
@@ -112,6 +116,27 @@ def mail_parts_text(d: dict[str, Any]) -> str:
             + "\n\nHTML SOURCE, exactly as it will be sent\n" + _preview(d["body_html"]))
 
 
+def sent_line(result: dict[str, Any]) -> str:
+    """'to a, b. The mail server refused c (...)': who really got it."""
+    refused = result.get("refused") or {}
+    line = f"to {', '.join(a for a in result.get('recipients', []) if a not in refused) or 'nobody'}."
+    if refused:
+        why = "; ".join(f"{a} ({' '.join(x.decode(errors='replace') if isinstance(x, bytes) else str(x) for x in v)})" for a, v in refused.items())
+        line += f" The mail server refused {why}, so it did not go there."
+    return line + (f" {result['warning']}" if result.get("warning") else "")
+
+
+def uncertain_notes(mail: MailService) -> list[str]:
+    """One line per message that may or may not have gone out, because the connection or this server stopped during the send."""
+    try:
+        tz = ZoneInfo(mail.s.default_timezone)
+    except Exception:  # noqa: BLE001
+        tz = None
+    return [f"“{u['title'] or '(no subject)'}” to {', '.join(u['to'])} may or may not have gone out: sending was interrupted on "
+            f"{datetime.fromtimestamp(u['at'], tz):%d %b, %H:%M}. Check with the recipient, and look in Drafts, before you send it again."
+            for u in mail.outbox.uncertain()]
+
+
 def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Settings, mail: MailService | None,
                            imessage: Any = None, imessage_outbox: Any = None, audit: Any = None) -> None:
     if settings.dashboard:
@@ -121,6 +146,9 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
         mcp.custom_route("/outbox/act", methods=["POST"])(to_dashboard)
         return
     login = _login_form
+
+    def _discard(kind: str, item_id: str) -> None:
+        mail.discard(item_id) if kind == "mail" else outboxes[kind].claim(item_id)
     key = secrets.token_bytes(32)  # per-process: buttons issued before a restart simply stop working
     outboxes = {k: o for k, o in (("mail", mail.outbox if mail is not None else None), ("imessage", imessage_outbox)) if o is not None}
 
@@ -142,13 +170,14 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
 
     _flagged = flagged
 
-    def _buttons(kind: str, q: Any, exp: int, send_label: str, override: bool = False) -> str:
-        forms = ""
+    def _buttons(kind: str, q: Any, exp: int, send_label: str, override: bool = False, similar: bool = False) -> str:
+        """similar: the page warns that the owner sent a similar message. The token says so, so that the tick stands for that warning too."""
+        forms, sha = "", q.sha256 + "+similar" * similar
         for action, label, cls in (("approve", send_label, "ok"), ("discard", "Discard", "no")):
             forms += (f'<form method="post" action="/outbox/act" style="display:inline"><input type="hidden" name="id" value="{html.escape(q.id)}">'
                       f'<input type="hidden" name="kind" value="{kind}">'
                       f'<input type="hidden" name="action" value="{action}"><input type="hidden" name="exp" value="{exp}">'
-                      f'<input type="hidden" name="tok" value="{_tok(kind, q.id, q.sha256, action, exp)}">'
+                      f'<input type="hidden" name="tok" value="{_tok(kind, q.id, sha, action, exp)}">'
                       + (f'<label class="muted"><input type="checkbox" name="override" value="1"> I read the warning and still want this sent</label> '
                          if override and action == "approve" else "")
                       + f'<button class="{cls}" type="submit">{label}</button></form>')
@@ -178,6 +207,7 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
                  + (f'<p class="warn">An agent queued {recent} of these in the last hour. Approve only what you asked for.</p>' if recent else '')
                  + "".join(_discard_all_button(k, qs, exp) for k in outboxes
                            if len(qs := [q for kk, q in items if kk == k]) > 1)
+                 + "".join(f'<p class="warn">{html.escape(n)}</p>' for n in (uncertain_notes(mail) if mail is not None else []))
                  + '</div>']
         for kind, q in items:
             mins = max(1, int((q.expires_at - time.time()) / 60))
@@ -201,7 +231,7 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
             else:
                 body = f'<pre>{html.escape(_preview(d["body"]))}</pre>'
             flagged = _flagged(d)
-            forms = _buttons(kind, q, exp, "Approve and send", override=bool(flagged))
+            forms = _buttons(kind, q, exp, "Approve and send", override=bool(flagged), similar=d["sent_similar"])
             context = _context_rows(d)
             parts.append(f"""<div class="card"><h2>{html.escape(d['subject'] or '(no subject)')}</h2><table>
 {_row('From', d['from'])}{_row('To', d['to'])}{_row('Cc', d['cc'])}{_row('Bcc', d['bcc'])}
@@ -250,7 +280,7 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
                              '<p><a href="/outbox">Back</a></p></div>', 403)
             def claim_all() -> None:
                 for x in shown:
-                    box.claim(x.id)
+                    _discard(kind, x.id)
             await asyncio.to_thread(claim_all)
             log.info("Owner discarded all %d queued %s messages", len(shown), kind)
             if audit is not None:
@@ -260,12 +290,13 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
         if action not in ("approve", "discard") or exp < time.time() or q is None:
             return _page("Outgoing message approval", '<div class="card"><p class="err">That request has expired or the message is no longer waiting.</p>'
                          '<p><a href="/outbox">Back</a></p></div>', 400)
-        if not hmac.compare_digest(tok.encode(), _tok(kind, q.id, q.sha256, action, exp).encode()):
+        warned = hmac.compare_digest(tok.encode(), _tok(kind, q.id, q.sha256 + "+similar", action, exp).encode())
+        if not warned and not hmac.compare_digest(tok.encode(), _tok(kind, q.id, q.sha256, action, exp).encode()):
             log.warning("Rejected /outbox/act with an invalid token")
             return _page("Outgoing message approval", '<div class="card"><p class="err">Invalid request. Re-enter the owner password.</p>'
                          '<p><a href="/outbox">Back</a></p></div>', 403)
         if action == "discard":
-            await asyncio.to_thread(box.claim, q.id)
+            await asyncio.to_thread(_discard, kind, q.id)
             log.info("Owner discarded queued message %s", q.id)
             if audit is not None:
                 audit.record("approval.discarded", actor="owner", via="password (/outbox)", summary=f"Discarded a queued {kind} message", kind=kind)
@@ -278,10 +309,11 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
                                                'Read it, then tick the box under it if you still want it sent.</p>')
         try:
             result = (await asyncio.to_thread(imessage.release, box, q.id) if kind == "imessage"
-                      else await asyncio.to_thread(mail.release, q.id))
-        except Exception as e:  # noqa: BLE001  -- release() re-queues on any failure, so the owner can retry or discard
+                      else await asyncio.to_thread(mail.release, q.id, warned=warned))
+        except Exception as e:  # noqa: BLE001  -- release() re-queues unless the message may have gone out or its draft was dealt with, so the owner can retry or discard
             log.warning("Release of %s failed: %s", q.id, e)
-            return await asyncio.to_thread(_queue_page, f'<p class="err">Not sent (still queued): {html.escape(str(e))}</p>')
+            lead = {SendUnknown: "", DraftGone: "Not sent: "}.get(type(e), "Not sent (still queued): ")
+            return await asyncio.to_thread(_queue_page, f'<p class="err">{lead}{html.escape(str(e))}</p>')
         log.info("Owner approved queued %s %s", kind, q.id)
         if audit is not None:
             audit.record("approval.sent", actor="owner", via="password (/outbox)", summary=f"Approved a queued {kind} message", kind=kind,
@@ -291,5 +323,4 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
             word = {"sent": "Sent", "failed": "Not delivered", "unconfirmed": "Handed to Messages (not yet confirmed)"}.get(status, str(status))
             note = f'<p><b>{html.escape(word)}</b>: iMessage to {html.escape(result.get("to", ""))}. {html.escape(result.get("note", ""))}</p>'
             return await asyncio.to_thread(_queue_page, note)
-        extra = f" {html.escape(result['warning'])}" if result.get("warning") else ""
-        return await asyncio.to_thread(_queue_page, f'<p><b>Sent</b> to {html.escape(", ".join(result.get("recipients", [])))}.{extra}</p>')
+        return await asyncio.to_thread(_queue_page, f'<p><b>Sent</b> {html.escape(sent_line(result))}</p>')

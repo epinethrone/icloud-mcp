@@ -173,7 +173,7 @@ def test_a_queued_send_borrows_no_connection_and_keeps_every_gate(svc, monkeypat
 def test_a_direct_send_without_approval_keeps_every_gate(svc, monkeypatch):
     """With approval off the send skips the outbox, never the gates: ALLOW_SEND, the allowlist and the recipient cap."""
     sent = []
-    monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, recipients: sent.append(recipients) or {})
+    monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, recipients, before=None: sent.append(recipients) or {})
     svc.s = dataclasses.replace(svc.s, require_approval=False, save_sent_copy=False, send_allowlist=("@example.org",), max_recipients=2)
     with pytest.raises(MailError, match="SEND_ALLOWLIST"):
         svc.send(to="someone@example.com", subject="Hi", body="Hello")

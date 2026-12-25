@@ -24,6 +24,7 @@ import smtplib
 import ssl
 import threading
 import time
+import unicodedata
 from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -32,7 +33,8 @@ from email.errors import HeaderParseError
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, getaddresses, make_msgid, parsedate_to_datetime
-from typing import Any, Iterator
+from itertools import accumulate
+from typing import Any, Callable, Iterator
 
 import html2text
 from imapclient import IMAPClient, SocketTimeout
@@ -45,7 +47,7 @@ from .safety import HIDDEN_NOTICE, HIDDEN_TEXT_WARNING, compact, confirm_problem
 from .safety import confirm_token as make_confirm_token
 from .mailbulk import bulk_view, uid_chunks, uid_set
 from . import mailparts
-from .outbox import Outbox, OutboxFull, QueuedMessage
+from .outbox import Outbox, OutboxFull, OutboxGone, QueuedMessage
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -67,6 +69,14 @@ OWNER_APPROVAL_NOTICE = (
     "'approve_at'), where they sign in themselves. Tell the owner it is waiting there. You cannot approve, speed up or bypass "
     "this. Never ask for, guess or handle the owner password, and never send the owner to any other address."
 )
+DRAFT_COPY_NOTICE = (
+    " A copy is in the owner's Drafts (see 'draft'). To change the message, update that draft: the waiting one is replaced. "
+    "If the owner sends, edits or deletes the draft themselves, the waiting message can no longer be sent."
+)
+JUST_DECIDED = ("The owner has just approved or discarded that message, so it was not changed. Tell them, and do not write it again "
+                "unless they ask.")
+MAYBE_SENT = ("The mail server gave no clear answer while this was being sent, so it may or may not have gone out. It is off the queue, so it cannot "
+              "go out twice from here. Check with the recipient before you send it again.")
 OWNER_DRAFT_NOTICE = (
     "NOT SENT. Owner approval is on, so this message was saved to the Drafts folder instead of being sent. Tell the owner it is "
     "waiting in Drafts; they review it and press Send in Mail themselves. You cannot send it for them."
@@ -75,6 +85,45 @@ OWNER_DRAFT_NOTICE = (
 
 class MailError(Exception):
     """Raised for user-facing mail failures (bad input, refused by server, ...)."""
+
+
+class SendUnknown(MailError):
+    """The connection was lost after the message was handed over and before the server's answer: it may have gone out."""
+
+
+class DraftGone(MailError):
+    """The draft behind a waiting message was sent, changed or deleted, so the waiting copy must never be sent."""
+
+
+DEALT_WITH_SECONDS = 10         # see MailService.drop_dealt_with
+LOOK_SECONDS = 60               # see MailService.look_by_itself
+NEW_DRAFT_SECONDS = 30          # a draft younger than this may not have shown up on every connection yet
+SENT_LOOK_BACK = 200            # how many of the newest messages in Sent are compared with a waiting one
+SIMILAR_SENT = "Since this was queued, you sent a message with the same subject to the same people, but with other text or attachments."
+_OUR_MESSAGE_ID = re.compile(r"<\d{11,}\.\d+\.\d+@")        # email.utils.make_msgid: mail apps use other forms
+
+
+def _deleted(fetched: dict[bytes, Any]) -> bool:
+    return any((f.decode() if isinstance(f, bytes) else str(f)).lower() == "\\deleted" for f in fetched.get(b"FLAGS", ()))
+
+
+def _subject_and_people(msg: EmailMessage) -> tuple[str, frozenset[str]]:
+    people = getaddresses([str(v) for h in ("To", "Cc") for v in msg.get_all(h, [])])
+    return " ".join(str(msg["Subject"] or "").split()), frozenset(a.lower() for _, a in people if a)
+
+
+def _file_names(msg: EmailMessage) -> set[str]:
+    return {unicodedata.normalize("NFC", name).casefold() for p in iter_attachment_parts(msg) if (name := p.get_filename())}
+
+
+def _is_same_message(sent: EmailMessage, queued: EmailMessage) -> bool:
+    """Whether a sent message is the queued one: it says the same, with at most something after it on a new line (a signature), and
+    has every file of the queued one. Mail apps wrap and quote lines their own way, and some add a zero-width space or a byte order
+    mark, so none of those count."""
+    ours, theirs = ([re.sub(r"[\s>\u200b\ufeff]+", "", line) for line in (extract_bodies(m)[0] or "").splitlines()] for m in (queued, sent))
+    text, whole = "".join(ours), "".join(theirs)
+    says_it = whole.startswith(text) and len(text) in accumulate(map(len, theirs)) if text else not whole
+    return says_it and _file_names(queued) <= _file_names(sent)
 
 
 # ---------------------------------------------------------------------------
@@ -755,6 +804,13 @@ class MailService:
         self._smtp_lock = threading.Lock()
         self._smtp: tuple[smtplib.SMTP, float] | None = None                     # (logged-in connection, last used)
         self._contexts_lock = threading.Lock()
+        self._dealt_with_lock = threading.Lock()
+        self._turns = threading.Condition()                 # guards _busy: see _turn
+        self._busy: list[tuple[str, set[str]]] = []
+        self.audit: Any = None                              # the activity log, on a hosted server
+        self._looked_at = float("-inf")
+        self._judged: dict[tuple[str, int], bool] = {}      # (waiting message, uid in Sent) -> whether that one carries its text
+        self._similar: set[str] = set()                     # waiting messages the owner is warned about: see _sent_from_mail
         self._contexts: dict[tuple[str, str, Any], dict[str, Any]] = {}  # (id, sha256, uidvalidity) -> a queued item's original, memory only
 
     # -- connections ---------------------------------------------------------
@@ -1763,12 +1819,14 @@ class MailService:
             with contextlib.suppress(Exception):
                 conn[0].close()
 
-    def _smtp_send(self, msg: EmailMessage, recipients: list[str]) -> dict[str, Any]:
+    def _smtp_send(self, msg: EmailMessage, recipients: list[str], before: Callable[[], None] | None = None) -> dict[str, Any]:
         callctx.stage("SMTP send")
         """Hand one message to the SMTP server. The logged-in connection is kept for a minute and checked with NOOP before
         reuse, which saves a TLS handshake and login per send. Every gate (approval, allowlist, recipient cap) is checked by the
         caller before this runs, per message, whatever connection carries it. A send that fails is never retried here: the
-        server may have accepted it."""
+        server may have accepted it, and then the error is SendUnknown. before: a last check, run once the connection is ready and
+        nothing is left to wait for."""
+        handed_over = False
         with self._smtp_lock:
             try:
                 if self._smtp is not None:
@@ -1784,6 +1842,9 @@ class MailService:
                 if self._smtp is None:
                     self._smtp = (self._smtp_open(), time.monotonic())
                 conn = self._smtp[0]
+                if before is not None:
+                    before()
+                handed_over = True
                 refused = conn.send_message(msg, from_addr=self.s.email_address, to_addrs=recipients)
                 self._smtp = (conn, time.monotonic())
                 return refused
@@ -1798,7 +1859,13 @@ class MailService:
                 raise MailError(f"Sender address refused ({e.smtp_code}): the From address must be your iCloud address or one of its aliases.") from e
             except (smtplib.SMTPException, OSError) as e:
                 self._smtp_drop(quit=False)                  # a dead or broken connection: QUIT would only wait
-                raise MailError(f"SMTP send failed: {e}. Check Sent before trying again: the message may have gone out. Run icloud_check_health to see which service is failing.") from e
+                if not handed_over:
+                    raise MailError(f"SMTP send failed: {e}. Nothing was sent. Run icloud_check_health to see which service is failing.") from e
+                # Only a 4xx or 5xx answer is a refusal. Without one, nobody knows whether the server took the message.
+                if isinstance(e, smtplib.SMTPNotSupportedError) or (isinstance(e, smtplib.SMTPDataError) and 400 <= e.smtp_code <= 599):
+                    raise MailError(f"SMTP send failed: the server refused the message ({e}). Nothing was sent.") from e
+                raise SendUnknown(f"The mail server gave no clear answer while sending ({e}), so the message may or may not have gone "
+                                  "out. Do not send it again before the owner has checked with the recipient.") from e
 
     def _summary_of(self, msg: EmailMessage) -> dict[str, Any]:
         return {
@@ -1808,31 +1875,304 @@ class MailService:
             "cc": addrs_json(parse_addrs(msg.get_all("Cc", []))),
         }
 
-    def _queue_checked(self, msg: EmailMessage, followup: dict[str, Any] | None = None, key: str | None = None) -> dict[str, Any]:
+    # -- the copy in Drafts of a message waiting for approval (DRAFT_WHILE_WAITING) ----------------------------------
+    def _append_draft(self, c: IMAPClient, msg: EmailMessage) -> dict[str, Any]:
+        """Save a draft and return where it is: {"folder", "uid", "uidvalidity"}. May leave Drafts as the selected folder."""
+        drafts = self.resolve_folder(c, "drafts")
+        resp = c.append(drafts, msg.as_bytes(policy=policy.SMTP), flags=[DRAFT, SEEN], msg_time=datetime.now(timezone.utc))
+        if m := re.search(rb"APPENDUID (\d+) (\d+)", resp if isinstance(resp, bytes) else str(resp).encode()):
+            return {"folder": drafts, "uid": int(m.group(2)), "uidvalidity": int(m.group(1))}
+        uv = self._select(c, drafts)
+        uids = c.search(["HEADER", "Message-ID", str(msg["Message-ID"])])
+        if len(uids) != 1:
+            raise MailError("The mail server did not say where it saved the draft, so the message was not queued. Try again later.")
+        return {"folder": drafts, "uid": int(uids[0]), "uidvalidity": uv}
+
+    def _remove_stray_draft(self, msg: EmailMessage) -> None:
+        """After a failed save: if the draft is there after all, move it to Trash, so a retry does not leave two. Best effort."""
+        with contextlib.suppress(Exception), self.imap(fresh=True) as c:
+            self._select(c, self.resolve_folder(c, "drafts"), readonly=False)
+            uids = c.search(["HEADER", "Message-ID", str(msg["Message-ID"])])
+            if len(uids) == 1:                       # more than one means the server did not search for what was asked
+                self._move_messages(c, [int(u) for u in uids], self.resolve_folder(c, "trash"))
+
+    def _trash_draft(self, c: IMAPClient, draft: dict[str, Any]) -> None:
+        self._select(c, draft["folder"], readonly=False, expect=draft.get("uidvalidity"))
+        self._move_messages(c, [draft["uid"]], self.resolve_folder(c, "trash"))
+
+    @staticmethod
+    def _draft_of(q: QueuedMessage) -> dict[str, Any] | None:
+        """The draft of a waiting message: the copy saved for it, or the saved draft it was made from (mail_send_draft)."""
+        return q.draft or (q.followup if (q.followup or {}).get("action") == "trash" else None)
+
+    def _check_draft_untouched(self, c: IMAPClient, draft: dict[str, Any], queued_at: float = 0) -> None:
+        """A saved message never changes in place: mail apps save an edited draft as a new message and remove the old one. When
+        they send it they mostly remove it too, but not always: _sent_from_mail looks for that. queued_at: when its message was
+        queued. Less than NEW_DRAFT_SECONDS later, a draft that is not there may only be slow to show up on this connection, so
+        that is not taken as the owner's decision yet."""
+        uv = self._select(c, draft["folder"], readonly=False)
+        d = c.fetch([draft["uid"]], ["FLAGS"]).get(draft["uid"]) if uv == draft.get("uidvalidity") else None
+        if d is None and time.time() - queued_at < NEW_DRAFT_SECONDS:
+            raise MailError("This was queued only a moment ago and its draft cannot be seen yet. Try again in half a minute.")
+        if d is None or _deleted(d):
+            raise DraftGone("Its draft was sent, changed or deleted in Mail since this was queued, so this copy was cancelled and "
+                            "can never go out as well. If you still want to send it, look in Drafts and Sent first.")
+
+    def _folder_or_none(self, c: IMAPClient, name: str) -> str | None:
+        try:
+            return self.resolve_folder(c, name)
+        except MailError:
+            return None                             # not every mailbox has one
+
+    def _sent_mark(self, c: IMAPClient) -> dict[str, Any] | None:
+        """The place where Sent ends now, kept with a waiting message that has a draft: only what is added after it can be the owner
+        sending this message. What was there before counts for nothing, because an agent can have put it there. A place and not a
+        time: a moved message keeps its old date, and clocks differ."""
+        if (folder := self._folder_or_none(c, "sent")) is None:
+            return None
+        self._ensure_unselected(c)                  # STATUS on the open folder may answer from a stale view
+        st = c.folder_status(folder, ["UIDVALIDITY", "UIDNEXT"]) or {}
+        if b"UIDVALIDITY" not in st or b"UIDNEXT" not in st:
+            return None
+        return {"folder": folder, "uidvalidity": int(st[b"UIDVALIDITY"]), "uidnext": int(st[b"UIDNEXT"])}
+
+    def _sent_from_mail(self, c: IMAPClient, waiting: list[QueuedMessage]) -> dict[str, str]:
+        """Which waiting messages the owner already sent from a mail app, by what was added to Sent since they were queued: 'same'
+        (see _is_same_message) or 'similar' (the same subject and people, but other text or files)."""
+        if (folder := self._folder_or_none(c, "sent")) is None:
+            return {}                               # nothing to compare with
+        uv = self._select(c, folder)
+        since = {q.id: m["uidnext"] for q in waiting if (m := q.sent_mark) and (m["folder"], m["uidvalidity"]) == (folder, uv)}
+        if not since:
+            return {}                               # renumbered, or there was no Sent yet: nothing can be said about what is new
+        uids = sorted(c.search(["UID", f"{min(since.values())}:*"]))[-SENT_LOOK_BACK:]     # n:* names the last one even below n: see the loop
+        sent = []
+        for uid, d in (c.fetch(uids, ["BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT TO CC)]"]) if uids else {}).items():
+            head = next((v for k, v in d.items() if k.startswith(b"BODY[HEADER")), b"")
+            sent.append((uid, email.message_from_bytes(head, policy=policy.default)))
+        found: dict[str, str] = {}
+        for q in (q for q in waiting if q.id in since):
+            msg = email.message_from_bytes(q.raw, policy=policy.default)
+            for uid, head in sent:
+                if uid < since[q.id] or _subject_and_people(head) != _subject_and_people(msg):
+                    continue
+                its_id, own_id = str(head["Message-ID"] or "").strip(), str(msg["Message-ID"] or "").strip()
+                if its_id != own_id and _OUR_MESSAGE_ID.match(its_id):
+                    continue                        # another message approved here, not one sent from a mail app
+                same = self._judged.get((q.id, uid))
+                if same is None:
+                    raw = c.fetch([uid], ["BODY.PEEK[]"]).get(uid, {}).get(b"BODY[]")
+                    if raw is None:
+                        continue
+                    same = self._judged[q.id, uid] = its_id == own_id or _is_same_message(email.message_from_bytes(raw, policy=policy.default), msg)
+                if same:
+                    found[q.id] = "same"
+                    break
+                found[q.id] = "similar"
+        return found
+
+    def sent_similar(self, item_id: str) -> bool:
+        """Whether the owner is warned that a message like this waiting one went out since: approving it needs a deliberate yes."""
+        return item_id in self._similar
+
+    def _check_not_sent(self, c: IMAPClient, q: QueuedMessage, draft: dict[str, Any], warned: bool) -> None:
+        """The last look before an approved message goes out: its draft is untouched and it is not in Sent already. warned: the
+        owner approved it knowing that a similar one is."""
+        self._check_draft_untouched(c, draft, q.created_at)
+        how = self._sent_from_mail(c, [q]).get(q.id)
+        if how == "same":
+            self._trash_leftover(c, draft)
+            raise DraftGone("You already sent it from Mail, so this copy was cancelled and can never go out as well.")
+        if how == "similar" and not warned:
+            with self._dealt_with_lock:
+                self._similar.add(q.id)
+            raise MailError(SIMILAR_SENT + " Approve it again if you still want this one sent.")
+
+    def _trash_leftover(self, c: IMAPClient, draft: dict[str, Any]) -> None:
+        """Move the draft of a message the owner already sent to Trash, when the mail app left it behind."""
+        try:
+            self._check_draft_untouched(c, draft)
+            self._trash_draft(c, draft)
+        except DraftGone:
+            pass
+        except Exception as e:  # noqa: BLE001 - a leftover draft sends nothing
+            log.warning("The draft of a message sent from Mail could not be moved to Trash: %s", type(e).__name__)
+
+    def refuse_waiting_drafts(self, c: IMAPClient, src: str, uids: list[int] | None = None, dst: str | None = None) -> None:
+        """An agent may not take away the draft of a message that waits for the owner: that would cancel the message, and look as
+        if the owner had done it. Nor may it move anything into Sent meanwhile, which is read as proof that the owner sent it.
+        uids: None for everything in src."""
+        drafts = [d for q in self.outbox.unsettled() if (d := self._draft_of(q))]
+        if hit := sorted(d["uid"] for d in drafts if d["folder"].lower() == src.lower() and (uids is None or d["uid"] in uids)):
+            raise MailError(f"Nothing was changed: {', '.join(map(str, hit))} in {src} waits for the owner's approval. Only the owner can "
+                            "take it back, on the approval page or in their mail app. To change it, use mail_update_draft.")
+        if drafts and dst and dst.lower() == (self._folder_or_none(c, "sent") or "").lower():
+            raise MailError(f"Nothing was changed: while a message waits for the owner's approval, nothing is moved into {dst}, because "
+                            "what is there counts as sent by the owner. Try again when it is decided.")
+
+    @contextlib.contextmanager
+    def filing(self, c: IMAPClient, src: str, uids: list[int] | None, dst: str | None) -> Iterator[None]:
+        """Around everything an agent does that takes messages out of src, to dst (None: they stay where they are):
+        refuse_waiting_drafts, in turns with the queueing of a message."""
+        if dst is None:
+            yield
+            return
+        with self._turn("move", src, dst):
+            self.refuse_waiting_drafts(c, src, uids, dst)
+            yield
+
+    @contextlib.contextmanager
+    def _turn(self, what: str, *folders: str | None) -> Iterator[None]:
+        """The queueing of a message that has a draft ("queue") waits its turn when something else touches the same folder: another
+        one, or a move by an agent ("move"). Moves do not wait for each other. The draft is there, and the end of Sent is noted,
+        before the message is known to wait. A move that passed its check in between could still take the draft away, or put
+        something in Sent that counts as sent by the owner, and cancel the message."""
+        mine = (what, {f.lower() for f in folders if f})
+        with self._turns:
+            self._turns.wait_for(lambda: not any("queue" in (w, what) and mine[1] & f for w, f in self._busy))
+            self._busy.append(mine)
+        try:
+            yield
+        finally:
+            with self._turns:
+                self._busy.remove(mine)
+                self._turns.notify_all()
+
+    def _queueing(self, c: IMAPClient, folder: str = "drafts") -> contextlib.AbstractContextManager[None]:
+        """The turn to queue a message with its draft in this folder. Without approval no message waits, so nobody has to."""
+        if not self.s.require_approval:
+            return contextlib.nullcontext()
+        return self._turn("queue", self.resolve_folder(c, folder), self._folder_or_none(c, "sent"))
+
+    def drop_dealt_with(self) -> list[str]:
+        """Take waiting messages off the queue whose draft the owner sent, changed or deleted in Mail, and return their subjects.
+        For the approval pages, which ask when they are opened and every few seconds while they are open, but look at most once in
+        DEALT_WITH_SECONDS, and for look_by_itself. release() makes the same checks before it sends, so this only tidies the queue.
+        A draft that was saved less than NEW_DRAFT_SECONDS ago is not called gone yet, because it can take a moment to show up on
+        every connection."""
+        now, asked = time.monotonic(), time.time()
+        waiting = [(q, d) for q in self.outbox.pending() if (d := self._draft_of(q))]
+        with self._dealt_with_lock:
+            ids = {q.id for q in self.outbox.unsettled()}
+            self._judged = {k: v for k, v in list(self._judged.items()) if k[0] in ids}
+            self._similar &= ids
+            if not waiting or now - self._looked_at < DEALT_WITH_SECONDS:
+                return []
+            self._looked_at = now
+        there: dict[tuple[str, Any], set[int]] = {}
+        dropped = []
+        try:
+            with self.imap() as c:
+                for place in {(d["folder"], d.get("uidvalidity")) for _, d in waiting}:
+                    if self._select(c, place[0]) != place[1]:
+                        continue                    # renumbered: nothing can be said about these uids
+                    uids = [d["uid"] for _, d in waiting if (d["folder"], d.get("uidvalidity")) == place]
+                    there[place] = {u for u, f in c.fetch(uids, ["FLAGS"]).items() if not _deleted(f)}
+                sent = self._sent_from_mail(c, [q for q, _ in waiting])
+                with self._dealt_with_lock:
+                    self._similar |= {i for i, how in sent.items() if how == "similar"}
+                for q, d in waiting:
+                    if sent.get(q.id) == "same" and self.outbox.claim(q.id):
+                        dropped.append(q)
+                        self._trash_leftover(c, d)
+        except Exception as e:  # noqa: BLE001 - the next look tries again
+            log.info("Could not check the drafts of waiting messages: %s", type(e).__name__)
+        for q, d in waiting:
+            at = there.get((d["folder"], d.get("uidvalidity")))
+            if at is not None and d["uid"] not in at and asked - q.created_at >= NEW_DRAFT_SECONDS and self.outbox.claim(q.id):
+                dropped.append(q)
+        titles = [str(email.message_from_bytes(q.raw, policy=policy.default)["Subject"] or "(no subject)") for q in dropped]
+        for title in titles if self.audit is not None else ():
+            self.audit.record("approval.cancelled", actor="server", kind="mail",
+                              summary=f"Removed “{title}” from the waiting requests: its draft was sent, changed or deleted in Mail")
+        return titles
+
+    def look_by_itself(self, now: float) -> None:
+        """drop_dealt_with when nobody opens the approval page (a job for keepalive.TICKER): a message the owner sent from Mail would
+        otherwise stay in the queue, and take one of its places, until it expires. Once a minute for a message that was just queued,
+        then ever less often as it gets older: about 60 times in a day, and never when nothing with a draft waits."""
+        waiting = [q.created_at for q in self.outbox.pending() if self._draft_of(q)]
+        if waiting and now - self._looked_at >= max(LOOK_SECONDS, (time.time() - max(waiting)) / 10):
+            self.drop_dealt_with()
+
+    def discard(self, item_id: str) -> str:
+        """Drop a waiting message; its copy in Drafts goes to Trash. Returns a note for the owner, or ''."""
+        q = self.outbox.claim(item_id)
+        if q is None or q.draft is None:
+            return ""
+        try:
+            with self.imap() as c:
+                try:
+                    self._check_draft_untouched(c, q.draft, q.created_at)
+                except DraftGone:
+                    return ""                                          # the owner already dealt with it in Mail
+                self._trash_draft(c, q.draft)
+            return "Its draft is in Trash."
+        except Exception as e:  # noqa: BLE001 - it is off the queue, which is what counts; a leftover draft sends nothing
+            log.warning("Discarded %s, but its draft could not be moved to Trash: %s", item_id, e)
+            return "Its draft could not be moved to Trash and may still be in Drafts."
+
+    def _queue_with_draft(self, c: IMAPClient, msg: EmailMessage, recipients: list[str], followup: dict[str, Any] | None,
+                          replaces: QueuedMessage | None = None) -> dict[str, Any]:
+        """Draft first, then the queue entry that names it, so an entry never exists without knowing its draft. In a _queueing turn.
+        replaces: the waiting entry this one takes the place of. What the owner sent since that one was queued still counts."""
+        try:
+            if replaces is None:
+                self.outbox.check_room()
+            mark = replaces.sent_mark if replaces else self._sent_mark(c)      # first, so when this fails there is no draft yet
+            try:
+                draft = self._append_draft(c, msg)
+            except Exception:
+                self._remove_stray_draft(msg)      # the server may have stored it although its answer never arrived
+                raise
+            try:
+                q = self.outbox.add(msg.as_bytes(policy=policy.SMTP), recipients, followup, draft=draft, sent_mark=mark,
+                                    replaces=replaces.id if replaces else None)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    self._trash_draft(c, draft)
+                raise
+        except OutboxFull as e:
+            raise MailError(str(e)) from e
+        except OutboxGone as e:
+            raise MailError(JUST_DECIDED) from e
+        return self._queued_result(q, msg)
+
+    def _queue_checked(self, msg: EmailMessage, followup: dict[str, Any] | None = None, key: str | None = None,
+                       c: IMAPClient | None = None) -> dict[str, Any]:
         """Queue a message for the owner's approval, after the same gates as a send (ALLOW_SEND, recipient cap, allowlist).
         key: what the message was built from (a saved draft), so a repeat returns the entry already waiting.
-        Takes no IMAP connection: nothing here reads or writes the mailbox."""
+        c: the open connection, if any. Only a message with a draft needs the mailbox: one with DRAFT_WHILE_WAITING, whose copy is saved
+        on c or on a connection of its own, or one made from a saved draft, which was read on c."""
         if not self.s.allow_send:
             raise MailError("Sending is disabled on this server (ALLOW_SEND=false). Use draft=true to save a draft instead.")
         recipients = self._check_recipients(msg)
+        saved = (followup or {}).get("action") == "trash"                   # it was made from a saved draft
+        if self.s.draft_while_waiting and not saved:
+            with contextlib.nullcontext(c) if c is not None else self.imap() as conn, self._queueing(conn):
+                return self._queue_with_draft(conn, msg, recipients, followup)
         asked = time.time()
         try:
-            q = self.outbox.add(msg.as_bytes(policy=policy.SMTP), recipients, followup, key=key)
+            raw = msg.as_bytes(policy=policy.SMTP)
+            q = self.outbox.add(raw, recipients, followup, key=key, sent_mark=self._sent_mark(c) if saved else None)
         except OutboxFull as e:
             raise MailError(str(e)) from e
         again = q.created_at < asked             # the entry already waiting: describe what the owner will actually see
-        queued = email.message_from_bytes(q.raw, policy=policy.default) if again else msg
+        return self._queued_result(q, email.message_from_bytes(q.raw, policy=policy.default) if again else msg, again)
+
+    def _queued_result(self, q: QueuedMessage, queued: EmailMessage, again: bool = False) -> dict[str, Any]:
         return {"status": "queued_for_owner_approval", "sent": False, "outbox_id": q.id, "recipients": q.recipients,
                 "expires_in_seconds": max(0, int(q.expires_at - time.time())) if again else self.s.outbox_ttl,
                 "approve_at": self.s.approval_link("mail", q.id), **({"already_queued": True} if again else {}),
-                "notice": OWNER_APPROVAL_NOTICE, **self._summary_of(queued)}
+                **({"draft": q.draft} if q.draft else {}),
+                "notice": OWNER_APPROVAL_NOTICE + (DRAFT_COPY_NOTICE if q.draft else ""), **self._summary_of(queued)}
 
     def _deliver(self, c: IMAPClient, msg: EmailMessage, *, draft: bool, followup: dict[str, Any] | None = None,
                  selected: tuple[str, int | None] | None = None, queue_key: str | None = None) -> dict[str, Any]:
         """selected: (folder, uidvalidity) the caller just opened read-write on c with the uidvalidity checked, if any.
         queue_key: see _queue_checked."""
         if not draft and self.s.require_approval and not self.s.local_mode:
-            return self._queue_checked(msg, followup, key=queue_key)
+            return self._queue_checked(msg, followup, key=queue_key, c=c)
         raw = msg.as_bytes(policy=policy.SMTP)
         base = self._summary_of(msg)
         if draft:
@@ -1851,11 +2191,12 @@ class MailService:
         return self._send_and_file(c, msg, raw, recipients, followup, base, selected=selected)
 
     def _send_and_file(self, c: IMAPClient, msg: EmailMessage, raw: bytes, recipients: list[str], followup: dict[str, Any] | None,
-                       base: dict[str, Any], *, selected: tuple[str, int | None] | None = None) -> dict[str, Any]:
+                       base: dict[str, Any], *, selected: tuple[str, int | None] | None = None,
+                       before: Callable[[], None] | None = None) -> dict[str, Any]:
         """The only place mail actually leaves: SMTP send, Sent copy, and flagging of the original. The original's folder is
         selected again unless `selected` says this call already opened exactly that folder and uidvalidity read-write on c
-        (the Sent lookup, APPEND and SMTP in between never change the open folder)."""
-        refused = self._smtp_send(msg, recipients)
+        (the Sent lookup, APPEND and SMTP in between never change the open folder). before: see _smtp_send."""
+        refused = self._smtp_send(msg, recipients, before=before)
         result: dict[str, Any] = {"status": "sent", "recipients": recipients, **base}
         if refused:
             result["refused"] = {k: list(v) for k, v in refused.items()}
@@ -1898,7 +2239,7 @@ class MailService:
         text, htm = extract_bodies(msg)
         body = text if text is not None else (html_to_text(htm) if htm else "")
         return {
-            "id": q.id, "created_at": q.created_at, "expires_at": q.expires_at,
+            "draft": q.draft, "sent_similar": self.sent_similar(q.id), "id": q.id, "created_at": q.created_at, "expires_at": q.expires_at,
             "from": str(msg["From"]), "to": str(msg["To"] or ""), "cc": str(msg["Cc"] or ""), "bcc": str(msg["Bcc"] or ""),
             "envelope_recipients": q.recipients, "subject": str(msg["Subject"] or ""), "body": body,
             # The HTML alternative travels with the plain text and is what most mail apps show, so the approval
@@ -1998,23 +2339,56 @@ class MailService:
                 for q in items:
                     out[q.id] = self._contexts[self._context_key(q)] = orig
 
-    def release(self, item_id: str) -> dict[str, Any]:
-        """Send a queued message. Called only from the owner's approval pages (the dashboard, /outbox), never from an MCP tool."""
-        q = self.outbox.claim(item_id)
+    def release(self, item_id: str, *, warned: bool = False) -> dict[str, Any]:
+        """Send a queued message. Called only from the owner's approval pages (the dashboard, /outbox), never from an MCP tool.
+        warned: the page the owner approved it on said that they already sent a similar message."""
+        q = self.outbox.begin_send(item_id, lambda q: str(email.message_from_bytes(q.raw, policy=policy.default)["Subject"] or ""))
         if q is None:
             raise MailError("That message is no longer waiting (already released, discarded or expired).")
         with self._contexts_lock:
             self._contexts.pop(self._context_key(q), None)
+        result = None
         try:
             if not self.s.allow_send:
                 raise MailError("Sending is disabled on this server (ALLOW_SEND=false).")
             msg = email.message_from_bytes(q.raw, policy=policy.default)
             recipients = self._check_recipients(msg)  # current allowlist / cap, not the ones at queue time
             with self.imap() as c:
-                return self._send_and_file(c, msg, q.raw, recipients, q.followup, self._summary_of(msg))
-        except Exception:
-            self.outbox.restore(q)  # not sent: keep it so the owner can retry or discard
+                draft = self._draft_of(q)
+                before = (lambda: self._check_not_sent(c, q, draft, warned)) if draft else None
+                result = self._send_and_file(c, msg, q.raw, recipients, q.followup, self._summary_of(msg), before=before)
+                if q.draft:
+                    try:
+                        self._trash_draft(c, q.draft)
+                        result["draft_moved_to_trash"] = True
+                    except Exception as e:  # noqa: BLE001 - the mail is out; a leftover draft is only untidy
+                        log.warning("Sent %s, but its draft could not be moved to Trash: %s", item_id, e)
+                        result["warning"] = " ".join(filter(None, [result.get("warning"), "It was sent, but its draft is still in Drafts. Delete that one yourself."]))
+        except DraftGone:
+            self.outbox.sent(q)     # cancelled for good: keeping it would offer to send it a second time
             raise
+        except SendUnknown as e:
+            self.outbox.unsure(q)   # not back in the queue: approving it again could send it twice
+            raise SendUnknown(MAYBE_SENT + (" It is in Drafts, in case you need to send it from Mail." if self._kept_in_drafts(q) else "")) from e
+        except Exception as e:
+            if result is None:
+                self.outbox.restore(q)  # not sent: keep it so the owner can retry or discard
+                raise
+            log.warning("Sent %s, but closing the mailbox connection failed: %s", item_id, e)
+        self.outbox.sent(q)
+        return result
+
+    def _kept_in_drafts(self, q: QueuedMessage) -> bool:
+        """Save a message that left the queue to Drafts, so its text is not lost. One that has a draft is still there."""
+        if self._draft_of(q):
+            return True
+        try:
+            with self.imap() as c:
+                c.append(self.resolve_folder(c, "drafts"), q.raw, flags=[DRAFT, SEEN], msg_time=datetime.now(timezone.utc))
+            return True
+        except Exception as e:  # noqa: BLE001 - the owner is told either way
+            log.warning("Could not save %s to Drafts: %s", q.id, type(e).__name__)
+            return False
 
     def send(self, *, to, subject, body, body_html=None, cc=None, bcc=None, attachments=None, draft=False) -> dict[str, Any]:
         to_p, cc_p, bcc_p = parse_recipients(to, "to"), parse_recipients(cc, "cc"), parse_recipients(bcc, "bcc")
@@ -2025,7 +2399,7 @@ class MailService:
             signature=self.s.signature, attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
         )
         if not draft and self.s.allow_send and self.s.require_approval and not self.s.local_mode:
-            return _with_layout(self._queue_checked(msg), body)          # only queued: no mailbox access needed
+            return _with_layout(self._queue_checked(msg), body)          # only queued: no mailbox access needed here
         with self.imap() as c:
             return _with_layout(self._deliver(c, msg, draft=draft), body)
 
@@ -2196,23 +2570,25 @@ class MailService:
     def move(self, folder: str, uids: list[int], destination: str, *, uidvalidity: int | None = None) -> dict[str, Any]:
         with self.imap() as c:
             src, dst = self.resolve_folder(c, folder), self.resolve_folder(c, destination)
-            self._select(c, src, readonly=False, expect=uidvalidity)
-            self._move_messages(c, uids, dst)
+            with self.filing(c, src, uids, dst):
+                self._select(c, src, readonly=False, expect=uidvalidity)
+                self._move_messages(c, uids, dst)
         return {"moved": uids, "from": src, "to": dst}
 
     def delete(self, folder: str, uids: list[int], *, uidvalidity: int | None = None) -> dict[str, Any]:
         with self.imap() as c:
             src = self.resolve_folder(c, folder)
             trash = self.resolve_folder(c, "trash")
-            self._select(c, src, readonly=False, expect=uidvalidity)
-            if src == trash:
-                if not self.s.allow_permanent_delete:
-                    raise MailError("Messages in Trash are not permanently deleted (ALLOW_PERMANENT_DELETE=false).")
-                c.delete_messages(uids)
-                c.expunge(uids)
-                return {"permanently_deleted": uids, "folder": src}
-            self._move_messages(c, uids, trash)
-            return {"moved_to_trash": uids, "from": src, "trash": trash}
+            with self.filing(c, src, uids, trash):
+                self._select(c, src, readonly=False, expect=uidvalidity)
+                if src == trash:
+                    if not self.s.allow_permanent_delete:
+                        raise MailError("Messages in Trash are not permanently deleted (ALLOW_PERMANENT_DELETE=false).")
+                    c.delete_messages(uids)
+                    c.expunge(uids)
+                    return {"permanently_deleted": uids, "folder": src}
+                self._move_messages(c, uids, trash)
+                return {"moved_to_trash": uids, "from": src, "trash": trash}
 
     def create_folder(self, name: str) -> dict[str, Any]:
         with self.imap() as c:
@@ -2241,7 +2617,7 @@ class MailService:
         """Send a saved draft as it is: its own recipients, subject, body and attachments, through the same gates as mail_send_message
         (recipient cap, allowlist, owner approval). Bcc never reaches the other recipients (the SMTP layer drops the header).
         Once it is sent the draft goes to Trash."""
-        with self.imap() as c:
+        with self.imap() as c, self._queueing(c, folder):
             folder, msg, uv = self._load_draft(c, folder, uid, uidvalidity)
             if self.s.require_approval and self.s.local_mode:
                 return {"status": "already_a_draft", "sent": False, "folder": folder, "uid": uid,
@@ -2261,7 +2637,8 @@ class MailService:
                      subject: str | None = None, body: str | None = None, body_html: str | None = None,
                      attachments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Change a saved draft. Fields left out keep their current value. The new draft is saved first and only then does the
-        old one go to Trash, so a failure never loses it."""
+        old one go to Trash, so a failure never loses it. The draft of a waiting message stays one: the new version waits in place
+        of the old, which can no longer be approved."""
         with self.imap() as c:
             folder, old, uv = self._load_draft(c, folder, uid, uidvalidity)
             keep = lambda h: parse_addrs(old.get_all(h, []))        # noqa: E731
@@ -2283,11 +2660,26 @@ class MailService:
                 in_reply_to=str(old["In-Reply-To"]) if old["In-Reply-To"] else None,
                 references=str(old["References"]) if old["References"] else None,
             )
-            drafts = self.resolve_folder(c, "drafts")
-            resp = c.append(drafts, new.as_bytes(policy=policy.SMTP), flags=[DRAFT, SEEN], msg_time=datetime.now(timezone.utc))
-            m = re.search(rb"APPENDUID (\d+) (\d+)", resp if isinstance(resp, bytes) else str(resp).encode())
-            # the draft's folder is still open read-write from _load_draft (checked uidvalidity); APPEND does not change that
-            self._move_messages(c, [uid], self.resolve_folder(c, "trash"))
+            waiting = next((q for q in self.outbox.unsettled() if (d := self._draft_of(q))
+                            and (d["folder"], d.get("uidvalidity"), d["uid"]) == (folder, uv, uid)), None)
+            if waiting is not None and self.outbox.is_sending(waiting.id):
+                raise MailError(JUST_DECIDED)
+            if waiting is not None:                 # refused or failed, the old version simply stays waiting with its draft
+                followup = waiting.followup if waiting.draft else None      # else it only named the draft, as the new entry does itself
+                with self._queueing(c):
+                    result = self._queue_with_draft(c, new, self._check_recipients(new), followup, replaces=waiting)
+                    result.update(result["draft"], old_uid=uid, old_draft="moved to Trash", replaced_outbox_id=waiting.id)
+                    try:
+                        self._trash_draft(c, self._draft_of(waiting))
+                    except Exception as e:  # noqa: BLE001 - it is off the queue; a leftover draft sends nothing
+                        result["old_draft"] = f"could not be moved to Trash: {e}"
+                return result
+            drafts, bin_ = self.resolve_folder(c, "drafts"), self.resolve_folder(c, "trash")
+            with self.filing(c, folder, [uid], bin_):       # it may have been queued since the look above
+                resp = c.append(drafts, new.as_bytes(policy=policy.SMTP), flags=[DRAFT, SEEN], msg_time=datetime.now(timezone.utc))
+                m = re.search(rb"APPENDUID (\d+) (\d+)", resp if isinstance(resp, bytes) else str(resp).encode())
+                # the draft's folder is still open read-write from _load_draft (checked uidvalidity); APPEND does not change that
+                self._move_messages(c, [uid], bin_)
         out = {"status": "draft_updated", "folder": drafts, "old_uid": uid, "old_draft": "moved to Trash", **self._summary_of(new)}
         if m:
             out.update(uid=int(m.group(2)), uidvalidity=int(m.group(1)))
@@ -2299,8 +2691,10 @@ class MailService:
     _PROTECTED_NAMES = {"inbox", "notes"}
     _SPECIAL_USE = {b"\\sent", b"\\drafts", b"\\trash", b"\\junk", b"\\archive", b"\\all", b"\\flagged"}
 
-    def _changeable_folder(self, c: IMAPClient, name: str) -> tuple[str, bytes | str]:
-        """The folder's exact name and delimiter, refusing INBOX, the special folders and folders with subfolders."""
+    @contextlib.contextmanager
+    def _changeable_folder(self, c: IMAPClient, name: str) -> Iterator[str]:
+        """Around a change to a folder: its exact name, refusing INBOX, the special folders, folders with subfolders and a folder with
+        the draft of a waiting message."""
         folders = self._list(c)
         match = next((f for f in folders if f[2] == name), None) or next((f for f in folders if f[2].lower() == name.lower()), None)
         if match is None:
@@ -2314,7 +2708,8 @@ class MailService:
         sep = (delim.decode() if isinstance(delim, bytes) else delim) or "/"
         if any(f[2].startswith(exact + sep) for f in folders):
             raise MailError(f"'{exact}' has subfolders. Move or delete them first.")
-        return exact, sep
+        with self.filing(c, exact, None, exact):
+            yield exact
 
     def _forget_folder(self, name: str) -> None:
         """After a rename or delete: the folder LIST, any alias (sent, trash, ...) that pointed at the old name, and pooled
@@ -2333,8 +2728,7 @@ class MailService:
         new_name = (new_name or "").strip()
         if not new_name:
             raise MailError("new_name is empty.")
-        with self.imap() as c:
-            exact, _ = self._changeable_folder(c, name)
+        with self.imap() as c, self._changeable_folder(c, name) as exact:
             if any(f[2].lower() == new_name.lower() for f in self._list(c)) and new_name.lower() != exact.lower():
                 raise MailError(f"A folder called '{new_name}' already exists.")
             self._ensure_unselected(c)
@@ -2348,8 +2742,7 @@ class MailService:
     def delete_folder(self, name: str, *, confirm_token: str | None = None) -> dict[str, Any]:
         """Delete a folder. Mail is never deleted with it: an empty folder goes at once; a folder with messages is previewed,
         and with the preview's confirm_token its messages move to Trash first, then the folder goes."""
-        with self.imap() as c:
-            exact, _ = self._changeable_folder(c, name)
+        with self.imap() as c, self._changeable_folder(c, name) as exact:
             info = c.select_folder(exact, readonly=True) or {}
             uv, count = int(info.get(b"UIDVALIDITY") or 0), int(info.get(b"EXISTS") or 0)
             if count:

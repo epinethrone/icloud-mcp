@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import html
@@ -42,10 +43,11 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import passkeys as P
-from .approvals import approval_warnings, flagged, mail_parts_text
+from .approvals import approval_warnings, flagged, mail_parts_text, sent_line, uncertain_notes
 from .auth import client_source
 from .audit import AuditLog
 from .config import Settings, owner_password_problem
+from .mail import DraftGone, SendUnknown
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +64,7 @@ _HEADERS = {
     "Content-Security-Policy": ("default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; "
                                 "manifest-src 'self'; worker-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
 }
+_LOOK_FIRST = 5                # seconds a page waits for the look at the mailbox before it is drawn without it
 _LIVE = "x-live"               # header of the page's own background refresh; it does not count as using the dashboard
 
 
@@ -165,15 +168,29 @@ class ApprovalSource:
         """{'title', 'badge', 'rows': [(label, value)], 'text', 'notes': [str], 'warnings': [str], 'needs_override': bool}"""
         raise NotImplementedError
 
+    def uncertain(self) -> list[str]:
+        """What the owner should know about sends that were interrupted."""
+        return []
+
+    def version(self, q: Any) -> str:
+        """Changes when an open page should show this request again: the sha256, and after a + what else the page shows. The page sends
+        it back with the owner's decision."""
+        return q.sha256
+
+    def tidy(self) -> None:
+        """Drop what the owner already dealt with elsewhere. Called while a page is open."""
+
     def contexts(self, items: list[Any], prune: bool = True) -> dict[str, Any]:
         """prune=True only with the whole queue: it forgets what is kept for requests not in items."""
         return {}
 
-    def release(self, q: Any) -> str:
-        """Do it; return a one-line result for the page. Raises on failure (and puts the item back)."""
+    def release(self, q: Any, seen: str) -> str:
+        """Do it; return a one-line result for the page. Raises on failure (and puts the item back, except after SendUnknown and DraftGone).
+        seen: the version() of the request on the page that the owner approved it on."""
         raise NotImplementedError
 
-    def discard(self, q: Any) -> None:
+    def discard(self, q: Any) -> str | None:
+        """Drop it; may return one more line for the page."""
         raise NotImplementedError
 
 
@@ -185,6 +202,15 @@ class MailApprovals(ApprovalSource):
 
     def pending(self):
         return self.mail.outbox.pending()
+
+    def uncertain(self):
+        return uncertain_notes(self.mail)
+
+    def version(self, q):
+        return q.sha256 + ("+similar" if self.mail.sent_similar(q.id) else "")
+
+    def tidy(self):
+        self.mail.drop_dealt_with()
 
     def contexts(self, items, prune=True):
         return self.mail.approval_contexts(items, prune=prune) if items else {}
@@ -200,6 +226,8 @@ class MailApprovals(ApprovalSource):
                         "A recipient's address was added to a contact by an agent, not by you: "
                         + ", ".join(d["agent_added_recipients"]) for w in warnings]
         notes = []
+        if d.get("draft"):
+            notes.append("A copy is in your Drafts. Sending or discarding this moves that copy to Trash.")
         if orig := d.get("original"):
             frm = ", ".join(f"{a.get('name', '')} <{a.get('email', '')}>".strip() for a in orig.get("from") or [] if isinstance(a, dict))
             notes.append("In reply to: " + ("(the original message could not be read)" if orig.get("unavailable")
@@ -210,12 +238,11 @@ class MailApprovals(ApprovalSource):
                 "rows": [(k, v) for k, v in rows if v], "text": body, "notes": notes, "warnings": warnings,
                 "needs_override": bool(flagged(d))}
 
-    def release(self, q):
-        r = self.mail.release(q.id)
-        return f"Sent to {', '.join(r.get('recipients', []))}." + (f" {r['warning']}" if r.get("warning") else "")
+    def release(self, q, seen):
+        return f"Sent {sent_line(self.mail.release(q.id, warned=seen.endswith('+similar')))}"
 
     def discard(self, q):
-        self.mail.outbox.claim(q.id)
+        return self.mail.discard(q.id)
 
 
 _AGENT_HINT = "Run icloud_check_health to see which service is failing."
@@ -290,7 +317,7 @@ class CalendarApprovals(ApprovalSource):
     def approve_label_for(self, q) -> str:
         return self._LABELS.get((q.followup or {}).get("op"), ("", "Approve"))[1]
 
-    def release(self, q):
+    def release(self, q, seen):
         claimed = self.cal.outbox.claim(q.id)
         if claimed is None:
             raise RuntimeError("It is no longer waiting.")
@@ -320,7 +347,7 @@ class IMessageApprovals(ApprovalSource):
                 "rows": [("Conversation", d["chat_id"] or "")] if d["chat_id"] else [], "text": d["text"],
                 "notes": ["Sent from your Mac once you approve."], "warnings": warnings, "needs_override": False}
 
-    def release(self, q):
+    def release(self, q, seen):
         r = self.imessage.release(self.box, q.id)
         word = {"sent": "Sent", "failed": "Not delivered", "unconfirmed": "Handed to Messages (not yet confirmed)"}.get(r.get("status"), str(r.get("status")))
         return f"{word}: iMessage to {r.get('to', '')}. {r.get('note', '')}".strip()
@@ -467,10 +494,24 @@ class Dashboard:
     def waiting(self) -> int:
         return sum(len(src.pending()) for src in self.sources.values())
 
-    def fingerprint(self) -> tuple[int, str]:
-        """How many requests wait, and a value that changes when any of them arrives, leaves or changes (state.json)."""
-        keys = [f"{src.kind}:{q.id}:{q.sha256}" for src in self.sources.values() for q in src.pending()]
-        return len(keys), hashlib.sha256("\n".join(sorted(keys) + [str(self.paused())]).encode()).hexdigest()[:16]
+    def tidy(self) -> None:
+        """Drop requests the owner already dealt with elsewhere. Blocking (it may read the mailbox): called when a page with the
+        list is opened, and by its poll."""
+        for src in self.sources.values():
+            src.tidy()
+
+    async def tidy_first(self, request: Request) -> None:
+        """Before a page with the list is drawn, so it does not offer what the owner already dealt with. A slow mailbox does not
+        hold the page up: the look goes on, and the poll shows the outcome. The page's own refresh follows a poll that just looked."""
+        if request.headers.get(_LIVE) != "1":
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.to_thread(self.tidy), timeout=_LOOK_FIRST)
+
+    def fingerprint(self) -> tuple[list[str], str]:
+        """Which requests wait, and a value that changes when any of them arrives, leaves or changes (state.json)."""
+        waiting = [(f"{src.kind}:{q.id}", src.version(q)) for src in self.sources.values() for q in src.pending()]
+        keys = [f"{i}:{v}" for i, v in waiting]
+        return [i for i, _ in waiting], hashlib.sha256("\n".join(sorted(keys) + [str(self.paused())]).encode()).hexdigest()[:16]
 
     def paused(self) -> bool:
         return os.path.exists(self.pause_file)
@@ -520,7 +561,8 @@ class Dashboard:
         address: dashboard.js loads it again and swaps in the content when what is waiting changes (also after a form post,
         whose address must not be requested again). Other pages only get their counts updated. refresh=True answers that
         background load: it reads only <main>, so the page leaves out the ~55 KB of embedded icons."""
-        n, v = self.fingerprint()
+        ids, v = self.fingerprint()
+        n = len(ids)
         items = [("overview", "Overview", "/dashboard"), ("approvals", "Approvals", "/dashboard/approvals"),
                  ("activity", "Activity", "/dashboard/activity"), *self.extra_nav, ("security", "Security", "/dashboard/security")]
         tabs, side = "", ""
@@ -723,12 +765,13 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
 
     @mcp.custom_route("/dashboard/state.json", methods=["GET"])
     async def live_state(request: Request) -> Response:
-        """What the page asks every few seconds: how many requests wait, and a fingerprint that changes when any of them
+        """What the page asks every few seconds: which requests wait, and a fingerprint that changes when any of them
         arrives, leaves or changes. Asking does not keep the session alive (dashboard.js sends the x-live header)."""
         if signed_in(request) is None:
             return JSONResponse({"error": "signed out"}, status_code=401, headers=_HEADERS)
-        n, fingerprint = await asyncio.to_thread(d.fingerprint)
-        return JSONResponse({"waiting": n, "v": fingerprint}, headers=_HEADERS)
+        await asyncio.to_thread(d.tidy)
+        ids, fingerprint = await asyncio.to_thread(d.fingerprint)
+        return JSONResponse({"waiting": len(ids), "ids": ids, "v": fingerprint}, headers=_HEADERS)
 
     # -- sign in and out -------------------------------------------------------------------------------------------------
     def signin_page(error: str = "", nxt: str = "/dashboard", status: int = 200) -> Response:
@@ -861,6 +904,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         if got is None:
             return to_signin(request)
         rec = got[1]
+        await d.tidy_first(request)
         queued = []                     # (source, request), oldest deadline first; only the five shown are described
         for src in d.sources.values():
             queued += [(src, q) for q in await asyncio.to_thread(src.pending)]
@@ -918,6 +962,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
                          f'<tbody>{"".join(trs)}</tbody></table>{more}')
         else:
             wait_body = hint("When an agent sends mail, invites someone or writes an iMessage, it waits here until you decide.")
+        wait_body = "".join(f'<p class="alert">{_esc(x)}</p>' for src in d.sources.values() for x in src.uncertain()) + wait_body
         left = [card("Waiting for your approval", wait_body, link=("Open Approvals", "/dashboard/approvals") if n else None)]
         entries = audit.entries(limit=5)
         acts = "".join(f'<li><time>{d.fmt_time(e.get("t"))}</time><span>{_entry_text(e)}</span></li>' for e in entries)
@@ -998,11 +1043,11 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         for src in d.sources.values():
             items = src.pending()
             ctx = src.contexts(items)
-            waiting += [(src, q, src.describe(q, ctx.get(q.id))) for q in items]
+            waiting += [(src, q, {"seen": src.version(q), **src.describe(q, ctx.get(q.id))}) for q in items]     # the version first: a warning that comes in between is not on the page
         waiting.sort(key=lambda w: w[1].expires_at)
         total = len(waiting)
         recent_n = sum(time.time() - q.created_at < 3600 for _, q, _ in waiting)
-        cards = []
+        cards = [f'<p class="alert">{_esc(x)}</p>' for src in d.sources.values() for x in src.uncertain()]
         if recent_n > 2:
             cards.append(f'<p class="alert">Agents asked for {recent_n} of these in the last hour. Approve only what you asked for.</p>')
         if not total:
@@ -1038,7 +1083,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
                 body.append('<label class="check"><input type="checkbox" name="override" value="1">'
                             '<span>I read the warning and still want this sent</span></label>')
             hidden = (d.csrf_input(rec) + f'<input type="hidden" name="kind" value="{_esc(src.kind)}">'
-                      f'<input type="hidden" name="id" value="{_esc(q.id)}"><input type="hidden" name="sha" value="{_esc(q.sha256)}">')
+                      f'<input type="hidden" name="id" value="{_esc(q.id)}"><input type="hidden" name="sha" value="{_esc(v["seen"])}">')
             label = src.approve_label_for(q) if hasattr(src, "approve_label_for") else src.approve_label
             foot = button("Discard", name="action", value="discard") + button(_esc(label), "primary", name="action", value="approve")
             detail = card(v["title"], "".join(body), foot, chip(v["badge"], "kind"), form="/dashboard/approvals/act", hidden_html=hidden,
@@ -1061,6 +1106,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         got = signed_in(request)
         if got is None:
             return to_signin(request)
+        await d.tidy_first(request)
         note = "" if request.headers.get(_LIVE) == "1" else flashes.pop(got[1]["csrf"], "")   # a background refresh takes no result
         return await asyncio.to_thread(approvals_page, got[1], note, selected=request.query_params.get("item", ""),
                                        refresh=request.headers.get(_LIVE) == "1")
@@ -1087,24 +1133,28 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
 
         src = d.sources.get(str(form.get("kind", "")))
         action = str(form.get("action", ""))
+        seen = str(form.get("sha", ""))
         q = next((x for x in src.pending() if x.id == str(form.get("id", ""))), None) if src else None
-        if q is None or action not in ("approve", "discard") or not hmac.compare_digest(str(form.get("sha", "")).encode(), q.sha256.encode()):
+        if q is None or action not in ("approve", "discard") or not hmac.compare_digest(seen.partition("+")[0].encode(), q.sha256.encode()):
             return await failed("That item is no longer waiting or has changed. Nothing was done.", 409, 409)
         ctx = await asyncio.to_thread(src.contexts, [q], False)
         v = await asyncio.to_thread(src.describe, q, ctx.get(q.id))
         who = {"actor": "owner", "via": rec.get("via", "")}
         if action == "discard":
-            await asyncio.to_thread(src.discard, q)
+            extra = await asyncio.to_thread(src.discard, q)
             audit.record("approval.discarded", **who, summary=f"Discarded {v['badge'].lower()} “{v['title']}”", kind=src.kind)
-            return done("Discarded. Nothing was sent.")
+            return done("Discarded. Nothing was sent." + (f" {extra}" if extra else ""))
         if v["needs_override"] and str(form.get("override", "")) != "1":
             return await failed("Not sent: tick the box under the warning if you still want it sent.", 422)
         try:
-            note = await asyncio.to_thread(src.release, q)
-        except Exception as e:  # noqa: BLE001  -- release() puts the item back; the owner can retry or discard
+            note = await asyncio.to_thread(src.release, q, seen)
+        except Exception as e:  # noqa: BLE001  -- release() puts the item back unless it may have gone out or its draft was dealt with; the owner can retry or discard
             log.warning("Release of %s %s failed: %s", src.kind, q.id, e)
-            audit.record("approval.failed", **who, ok=False, summary=f"Could not send {v['badge'].lower()} “{v['title']}”", kind=src.kind)
-            return await failed(f"Not sent (still waiting): {for_owner(str(e))}", 502)
+            unknown = isinstance(e, SendUnknown)
+            audit.record("approval.failed", **who, ok=False, kind=src.kind,
+                         summary=("Got no clear answer while sending" if unknown else "Could not send") + f" {v['badge'].lower()} “{v['title']}”")
+            lead = {SendUnknown: "", DraftGone: "Not sent: "}.get(type(e), "Not sent (still waiting): ")
+            return await failed(lead + for_owner(str(e)), 502)
         audit.record("approval.sent", **who, summary=f"Approved {v['badge'].lower()} “{v['title']}”", kind=src.kind,
                      recipients=[val for k, val in v["rows"] if k in ("To", "Guests", "Will be delivered to")])
         return done(note)
