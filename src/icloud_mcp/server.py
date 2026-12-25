@@ -970,7 +970,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 Errors:
                 - an unusable, disallowed or excess recipient, or an oversized attachment.
                 - a full approval queue: do not retry; tell the owner.
-                - an SMTP failure: check Sent before retrying, it may have gone out."""
+                - an SMTP failure: if the error says it may have gone out, ask the owner before sending again."""
                 return mail.send(to=to, subject=subject, body=body, body_html=body_html, cc=cc, bcc=bcc,
                                  attachments=_atts(attachments), draft=draft)
 
@@ -1040,7 +1040,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 Errors:
                 - 'No message with uid' or out-of-date uids: search again.
                 - an unusable or disallowed address.
-                - an SMTP failure: check Sent before retrying."""
+                - an SMTP failure: as for mail_send_message."""
                 return mail.forward(folder, uid, to, note=note, note_html=note_html, cc=cc, bcc=bcc,
                                     include_attachments=include_attachments, draft=draft, uidvalidity=uidvalidity)
 
