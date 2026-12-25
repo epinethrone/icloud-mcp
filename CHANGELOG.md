@@ -3,6 +3,12 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
+## Unreleased
+
+- **The sender list and bulk clean-up work on more than one message again.** Since 0.13.0, with imapclient 4.0 or later (the Docker
+  image has 4.3.0), `mail_list_senders`, `mail_run_bulk_action` and `mail_undo_bulk_action` stopped with "invalid literal for int()"
+  as soon as two messages were involved. They stopped before anything was moved or marked, so no mail was changed.
+
 ## 0.14.1
 
 - **The server.json description fits the MCP Registry again.** The 0.14.0 description named every area and ran to 130 characters, over the registry's 100-character limit, so the registry refused the 0.14.0 publish and kept 0.13.0 as its latest. The description now names the same areas within the limit. Nothing else changes: 0.14.1 is 0.14.0 with this fix.
