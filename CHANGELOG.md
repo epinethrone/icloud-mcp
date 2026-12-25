@@ -3,6 +3,11 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
+## Unreleased
+
+- **python-multipart 0.0.37 in the Docker image, for CVE-2026-149228**, about form bodies that take very long to parse. It is fixed
+  in 0.0.35, which is now the oldest version pip and uvx install with this server.
+
 ## 0.14.1
 
 - **The server.json description fits the MCP Registry again.** The 0.14.0 description named every area and ran to 130 characters, over the registry's 100-character limit, so the registry refused the 0.14.0 publish and kept 0.13.0 as its latest. The description now names the same areas within the limit. Nothing else changes: 0.14.1 is 0.14.0 with this fix.

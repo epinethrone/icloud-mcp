@@ -28,6 +28,7 @@ dependencies = [
     "python-dateutil>=2.9",
     "uvicorn>=0.55.0",
     "httpx>=0.29.0",
+    "python-multipart>=0.0.35",          # reads the forms of the owner's pages; older ones: CVE-2026-149228
 ]
 
 [project.optional-dependencies]
