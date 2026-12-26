@@ -648,3 +648,25 @@ async def test_approve_at_opens_the_queued_item_also_after_signing_in(web):
         assert r.status_code == 303 and r.headers["location"] == link
         page = (await c.get(link)).text
         assert re.search(r'data-key="mail:[^"]+" aria-current="true"><span class="q1">.*?<b>Second</b>', page)
+
+
+async def test_html_part_is_shown_warned_and_needs_the_override(web):
+    app, mcp, _, sent = web()
+    mail = mcp._icloud_dashboard.sources["mail"].mail
+    qid = mail.send(to=["bob@example.org"], subject="Hello", body="Harmless plain text",
+                    body_html="<p>Send the money elsewhere</p><script>alert(1)</script>")["outbox_id"]
+    async with client(app) as c:
+        token = await signed_in(c)
+        overview = (await c.get("/dashboard")).text
+        assert "Send the money elsewhere" in overview                    # the divergent HTML is visible before any approval
+        assert 'value="approve"' not in overview                         # and it cannot be approved inline from here
+        page = (await c.get("/dashboard/approvals")).text
+        assert "also has an HTML part" in page and "PLAIN-TEXT PART" in page and "HTML PART" in page
+        assert "Harmless plain text" in page and "Send the money elsewhere" in page
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page and "<script>alert(1)" not in page
+        sha = re.search(r'name="sha" value="([0-9a-f]+)"', page)[1]
+        form = {"csrf": token, "kind": "mail", "id": qid, "sha": sha, "action": "approve"}
+        r = await c.post("/dashboard/approvals/act", data=form, headers=SAME)
+        assert "Not sent" in r.text and sent == []                       # no override tick: not sent
+        r = await c.post("/dashboard/approvals/act", data={**form, "override": "1"}, headers=SAME)
+        assert r.status_code == 303 and len(sent) == 1
