@@ -296,7 +296,7 @@ In a new chat, ask *"Check my iCloud connection."* Your AI runs `icloud_check_he
 
 ### Approving outgoing mail
 
-With the default `SEND_REQUIRES_APPROVAL=true`, `mail_send_message`, `mail_reply_to_message` and `mail_forward_message` return `queued_for_owner_approval` and nothing leaves. Open `https://<your-host>/dashboard/approvals` (bookmark it, and only sign in there, never on a link an agent gives you), review the exact recipients and text, then approve or discard. Queued messages expire after `OUTBOX_TTL_SECONDS` (24 hours by default) and are released at most once. The older `https://<your-host>/outbox` address redirects to that page while the dashboard is on; with `DASHBOARD=false` it stays a page of its own and asks for the owner password on every visit.
+With the default `SEND_REQUIRES_APPROVAL=true`, `mail_send_message`, `mail_reply_to_message` and `mail_forward_message` return `queued_for_owner_approval` and nothing leaves. Open `https://<your-host>/dashboard/approvals` (bookmark it, and only sign in there, never on a link an agent gives you), review the exact recipients and text, then approve or discard. Queued messages expire after `OUTBOX_TTL_SECONDS` (24 hours by default) and are released at most once. If the mail server gives no clear answer during a send, nobody can tell whether the message went out: it is not offered for approval again, a copy goes to Drafts, and the page tells you for three days to check with the recipient. The older `https://<your-host>/outbox` address redirects to that page while the dashboard is on; with `DASHBOARD=false` it stays a page of its own and asks for the owner password on every visit.
 
 ### The dashboard
 

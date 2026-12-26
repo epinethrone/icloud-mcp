@@ -17,14 +17,16 @@ import html
 import logging
 import secrets
 import time
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from .auth import OwnerOAuthProvider, client_source
 from .config import Settings
-from .mail import MailService
+from .mail import MailService, SendUnknown
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +114,27 @@ def mail_parts_text(d: dict[str, Any]) -> str:
             + "\n\nHTML SOURCE, exactly as it will be sent\n" + _preview(d["body_html"]))
 
 
+def sent_line(result: dict[str, Any]) -> str:
+    """'to a, b. The mail server refused c (...)': who really got it."""
+    refused = result.get("refused") or {}
+    line = f"to {', '.join(a for a in result.get('recipients', []) if a not in refused) or 'nobody'}."
+    if refused:
+        why = "; ".join(f"{a} ({' '.join(x.decode(errors='replace') if isinstance(x, bytes) else str(x) for x in v)})" for a, v in refused.items())
+        line += f" The mail server refused {why}, so it did not go there."
+    return line + (f" {result['warning']}" if result.get("warning") else "")
+
+
+def uncertain_notes(mail: MailService) -> list[str]:
+    """One line per message that may or may not have gone out, because the connection or this server stopped during the send."""
+    try:
+        tz = ZoneInfo(mail.s.default_timezone)
+    except Exception:  # noqa: BLE001
+        tz = None
+    return [f"“{u['title'] or '(no subject)'}” to {', '.join(u['to'])} may or may not have gone out: sending was interrupted on "
+            f"{datetime.fromtimestamp(u['at'], tz):%d %b, %H:%M}. Check with the recipient, and look in Drafts, before you send it again."
+            for u in mail.outbox.uncertain()]
+
+
 def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Settings, mail: MailService | None,
                            imessage: Any = None, imessage_outbox: Any = None, audit: Any = None) -> None:
     if settings.dashboard:
@@ -178,6 +201,7 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
                  + (f'<p class="warn">An agent queued {recent} of these in the last hour. Approve only what you asked for.</p>' if recent else '')
                  + "".join(_discard_all_button(k, qs, exp) for k in outboxes
                            if len(qs := [q for kk, q in items if kk == k]) > 1)
+                 + "".join(f'<p class="warn">{html.escape(n)}</p>' for n in (uncertain_notes(mail) if mail is not None else []))
                  + '</div>']
         for kind, q in items:
             mins = max(1, int((q.expires_at - time.time()) / 60))
@@ -279,9 +303,10 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
         try:
             result = (await asyncio.to_thread(imessage.release, box, q.id) if kind == "imessage"
                       else await asyncio.to_thread(mail.release, q.id))
-        except Exception as e:  # noqa: BLE001  -- release() re-queues on any failure, so the owner can retry or discard
+        except Exception as e:  # noqa: BLE001  -- release() re-queues unless the message may have gone out, so the owner can retry or discard
             log.warning("Release of %s failed: %s", q.id, e)
-            return await asyncio.to_thread(_queue_page, f'<p class="err">Not sent (still queued): {html.escape(str(e))}</p>')
+            lead = "" if isinstance(e, SendUnknown) else "Not sent (still queued): "
+            return await asyncio.to_thread(_queue_page, f'<p class="err">{lead}{html.escape(str(e))}</p>')
         log.info("Owner approved queued %s %s", kind, q.id)
         if audit is not None:
             audit.record("approval.sent", actor="owner", via="password (/outbox)", summary=f"Approved a queued {kind} message", kind=kind,
@@ -291,5 +316,4 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
             word = {"sent": "Sent", "failed": "Not delivered", "unconfirmed": "Handed to Messages (not yet confirmed)"}.get(status, str(status))
             note = f'<p><b>{html.escape(word)}</b>: iMessage to {html.escape(result.get("to", ""))}. {html.escape(result.get("note", ""))}</p>'
             return await asyncio.to_thread(_queue_page, note)
-        extra = f" {html.escape(result['warning'])}" if result.get("warning") else ""
-        return await asyncio.to_thread(_queue_page, f'<p><b>Sent</b> to {html.escape(", ".join(result.get("recipients", [])))}.{extra}</p>')
+        return await asyncio.to_thread(_queue_page, f'<p><b>Sent</b> {html.escape(sent_line(result))}</p>')

@@ -5,6 +5,14 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **A send that broke off is no longer offered for a second approval.** When the connection was lost after the message had been
+  handed to the mail server, it went back in the queue as "not sent", and approving it again could deliver it twice. It now
+  leaves the queue, a copy goes to Drafts, and the approval pages say for three days that it may or may not have gone out, also
+  when the server itself stopped in the middle of a send. Only a clear refusal, or a connection that never opened, puts it back.
+  An agent that sends directly gets the same answer instead of the advice to look in Sent.
+- **The approval page names a recipient the mail server refused** instead of listing everyone as sent to.
+- **A queue that cannot be saved stays as it was**, so a full disk no longer loses or resends a message, and a damaged
+  `outbox.json` is kept as `outbox.damaged` instead of being overwritten.
 - **A misspelt safety setting stops the server instead of turning the protection off.** `SEND_REQUIRES_APPROVAL=ture` was read as
   false, so mail went out without approval; the same went for every other switch, for `IMAP_SECURITY` and `SMTP_SECURITY` (an
   unknown value signed in without encryption) and for `DASHBOARD_SETTINGS`. The server now names the setting and does not start.
