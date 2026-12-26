@@ -44,8 +44,10 @@ def test_new_mail_and_forwards_come_from_the_default(mail):
 ICLOUD = ("Return-path: <alice@example.org>", "Original-recipient: rfc822;{}", "Received: from mx by store", "Received: from alice by mx")
 POSTFIX = ("X-Original-To: {}", "Delivered-To: {}", "Received: from alice by mx")
 FOR = ("Received: from alice by mx for <{}>; Wed, 23 Dec 2026 10:00:00 +0100",)
+CAPITALS = ("Received: FROM alice BY mx FOR <{}>; Wed, 23 Dec 2026 10:00:00 +0100",)
 FORGED_NAME = (f"Received: from by for <{OTHER}> (unknown [192.0.2.1])\r\n\tby mx (Postfix) with ESMTP id 1",)     # what the other side called itself
 FORGED_NAME_NO_DATE = (f"Received: from for <{OTHER}>; (unknown [192.0.2.1])\r\n\tby mx with ESMTP id 1",)
+FORGED_NAME_CAPITALS = (f"Received: FROM FOR <{OTHER}>; (unknown [192.0.2.1])\r\n\tBY mx WITH ESMTP ID 1",)
 FORGED_AND_FOR = (FORGED_NAME[0] + "\r\n\tfor <{}>;\r\n\tWed, 23 Dec 2026 10:00:00 +0100",)
 SILENT = ("Received: from alice by mx",)
 DATE = "; Wed, 23 Dec 2026 10:00:00 +0100"
@@ -64,8 +66,8 @@ def delivered(top, address="", **headers):
     return "".join(line.format(address) + "\r\n" for line in top).encode() + original(**headers)
 
 
-@pytest.mark.parametrize("top", [ICLOUD, POSTFIX, FOR, GMAIL, FORGED_AND_FOR, *FORGED_SENDER_AND_FOR],
-                         ids=["iCloud", "Postfix", "Received", "Received, with a remark", "Received, forged name", *["Received, forged sender"] * 6])
+@pytest.mark.parametrize("top", [ICLOUD, POSTFIX, FOR, CAPITALS, GMAIL, FORGED_AND_FOR, *FORGED_SENDER_AND_FOR],
+                         ids=["iCloud", "Postfix", "Received", "Received, in capitals", "Received, with a remark", "Received, forged name", *["Received, forged sender"] * 6])
 @pytest.mark.parametrize("address,headers,expected", [
     (OTHER, dict(To=OTHER), OTHER),
     (OTHER, dict(To="Sam <SAM@Example.NET>, bob@example.org"), OTHER),
@@ -97,8 +99,8 @@ def test_a_reply_comes_from_the_address_the_message_was_delivered_to(mail, top, 
     (dict(To="undisclosed-recipients:;", Delivered_To=OTHER), DEFAULT),
     (dict(From=f"Sam <{OTHER}>", To="list@example.org"), DEFAULT),
 ])
-@pytest.mark.parametrize("top", [SILENT, FORGED_NAME, FORGED_NAME_NO_DATE, *FORGED_SENDER],
-                         ids=["silent", "forged name", "forged name, no date", *["forged sender"] * 6])
+@pytest.mark.parametrize("top", [SILENT, FORGED_NAME, FORGED_NAME_NO_DATE, FORGED_NAME_CAPITALS, *FORGED_SENDER],
+                         ids=["silent", "forged name", "forged name, no date", "forged name, in capitals", *["forged sender"] * 6])
 def test_a_server_that_does_not_say_where_it_delivered_leaves_to_and_cc(mail, top, headers, expected):
     mail.raw = delivered(top, **headers)
     assert queued(mail, mail.reply("INBOX", 7, "Yes"))["From"] == f"Sam <{expected}>"

@@ -112,18 +112,20 @@ def _subject_and_people(msg: EmailMessage) -> tuple[str, frozenset[str]]:
     return " ".join(str(msg["Subject"] or "").split()), frozenset(a.lower() for _, a in people if a)
 
 
-def _file_names(msg: EmailMessage) -> set[str]:
-    return {unicodedata.normalize("NFC", name).casefold() for p in iter_attachment_parts(msg) if (name := p.get_filename())}
+def _files(msg: EmailMessage) -> set[tuple[str, bytes]]:
+    """The name and the contents of every file. How its lines end does not count: mail apps may rewrite that in a text file."""
+    return {(unicodedata.normalize("NFC", p.get_filename() or "").casefold(), attachment_bytes(p).replace(b"\r\n", b"\n"))
+            for p in iter_attachment_parts(msg)}
 
 
 def _is_same_message(sent: EmailMessage, queued: EmailMessage) -> bool:
     """Whether a sent message is the queued one: it says the same, with at most something after it on a new line (a signature), and
-    has every file of the queued one. Mail apps wrap and quote lines their own way, and some add a zero-width space or a byte order
+    has every file of the queued one, by name and contents. Mail apps wrap and quote lines their own way, and some add a zero-width space or a byte order
     mark, so none of those count."""
     ours, theirs = ([re.sub(r"[\s>\u200b\ufeff]+", "", line) for line in (extract_bodies(m)[0] or "").splitlines()] for m in (queued, sent))
     text, whole = "".join(ours), "".join(theirs)
     says_it = whole.startswith(text) and len(text) in accumulate(map(len, theirs)) if text else not whole
-    return says_it and _file_names(queued) <= _file_names(sent)
+    return says_it and _files(queued) <= _files(sent)
 
 
 # ---------------------------------------------------------------------------
@@ -205,7 +207,8 @@ def _delivered_to(msg: email.message.Message) -> str | None:
             # "from <the name the other side gave> by <this server> ... for <address>; date". Some servers also write the sender's
             # address after "by" (Exim, Dovecot), and that can say anything, so only a "for" right before the date counts, with at
             # most a remark in between that holds no address.
-            m = re.search(r'\bfor <?([^\s<>;"()@]+@[^\s<>;"()@]+)>?(?:\s*\([^()"<>@]*\))*\s*;[^;]*$', value.rpartition(" by ")[2])
+            # The words may be in capitals.
+            m = re.search(r'(?i)\bfor <?([^\s<>;"()@]+@[^\s<>;"()@]+)>?(?:\s*\([^()"<>@]*\))*\s*;[^;]*$', re.split(r"(?i) by ", value)[-1])
             return m[1] if m else None
         if name in _DELIVERY_HEADERS and (found := [x for x in re.split(r"[\s<>;]+", value) if "@" in x]):        # iCloud: "rfc822;address"
             return found[0]

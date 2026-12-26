@@ -216,7 +216,7 @@ GROUPS: list[Group] = [
         Spec("AUDIT_LOG", "Keep an activity log", default="true", loosens=_to_false, section="Activity log"),
         Spec("AUDIT_READS", "Also record what agents read", default="false", help="Where they looked, what they asked for (search words, addresses, iMessage chats, people and places in Photos, Drive paths, "
                   "which health figures and dates) and the subjects of messages they opened; never their text.",
-             loosens=_to_false, section="Activity log"),
+             loosens=_changed, section="Activity log"),            # on: more about the owner is kept; off: less of the agents is seen
         Spec("AUDIT_KEEP_DAYS", "Keep activity for", "int", default="90", min=1, max=3650, unit_label="days", loosens=_lower, section="Activity log"),
     ], summary=lambda v: ("Password sign-in on" if _on(v("OWNER_PASSWORD_LOGIN")) else "Passkey only")
                          + (f" · activity kept {v('AUDIT_KEEP_DAYS')} days" if _on(v("AUDIT_LOG")) else " · no activity log")),
