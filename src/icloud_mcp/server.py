@@ -28,7 +28,7 @@ from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
 from . import callctx
 from .approvals import register_outbox_routes
-from .audit import AuditLog
+from .audit import READS_FILE, AuditLog
 from .auth import SCOPE, OwnerOAuthProvider, register_routes
 from .bridge import BridgeError, MacBridge, build_bridge_app, ensure_tls, start_bridge_listener
 from .cal import CalendarError, CalendarService, get_tz, too_frequent
@@ -38,7 +38,7 @@ from .outbox import Outbox
 from .config import Settings
 from .contacts import ContactsError, ContactsService
 from .instructions import build_instructions, read_agent_notes
-from .safety import clean_deep, configure_screen, confirm_problem, stats as safety_stats, warnings_for
+from .safety import clean, clean_deep, configure_screen, confirm_problem, stats as safety_stats, warnings_for
 from .safety import confirm_token as make_confirm_token
 from .safety import compact
 from .bridge import OPS
@@ -83,6 +83,7 @@ To = Annotated[list[str], _d("Addresses: 'anna@example.org' or 'Anna <anna@examp
 Cc = Annotated[list[str] | None, _d("Cc addresses (visible to all recipients).")]
 Bcc = Annotated[list[str] | None, _d("Bcc addresses (hidden from other recipients).")]
 BodyHtml = Annotated[str | None, _d("Optional HTML version of the body; the plain-text 'body' is always required.")]
+FromAddress = Annotated[str | None, _d("Which of the owner's own addresses to send from; omit for the usual one.")]
 Draft = Annotated[bool, _d("true = save to Drafts for the user to review instead of sending.")]
 CalRead = Annotated[str | None, _d("Calendar name (calendar_list_calendars); omit for all.")]
 CalWrite = Annotated[str | None, _d("Calendar name (calendar_list_calendars); omit for the default.")]
@@ -200,6 +201,14 @@ _PAST = {"send": "sent", "reply": "replied to", "forward": "forwarded", "mark": 
 _AUDIT_LABELS = ("summary", "title", "subject", "name", "path", "list_name")
 _AUDIT_KEEP = ("folder", "destination", "calendar", "to_calendar", "new_name", "to", "response", "action", "uid", "id")
 _AUDIT_ADDRS = ("to", "cc", "bcc", "attendees", "add_attendees", "remove_attendees", "handle")
+# AUDIT_READS: the parameters a line about a tool that only reads may show, and how. A parameter not named here is never recorded.
+_READ_PAST = {"get": "read", "search": "searched", "list": "listed", "find": "looked up", "extract": "read", "export": "exported"}
+_READ_WHERE = ("folder", "calendar", "list_name")
+_READ_ASKED = {"query": "“{}”", "text": "text “{}”", "subject": "subject “{}”", "from_address": "from “{}”", "to_address": "to “{}”",
+               "keyword": "“{}”", "place": "place “{}”", "person": "person “{}”", "tag": "“{}”", "activity": "“{}”", "metric": "{}",
+               "chat_id": "with {}", "date": "{}", "start": "from {}", "after": "after {}", "since": "since {}", "before": "before {}",
+               "end": "until {}", "days": "{} days", "since_hours": "last {} hours"}
+_READ_IDS = ("uid", "uids", "index", "id", "attachment_id", "photo_id", "album_id", "list_id")
 
 
 def _caller() -> tuple[str, str]:
@@ -225,9 +234,48 @@ def _addresses(v: Any) -> list[str]:
     return out
 
 
-def _audit_call(name: str, kwargs: dict[str, Any], ok: bool, out: Any = None, error: str = "") -> None:
+def _audit_read(name: str, kwargs: dict[str, Any], ok: bool, error: str, subjects: list[str]) -> None:
+    """One line for a tool that only reads: who, which tool, where it looked, what it asked for and the subjects of the messages it
+    opened. Nothing else that came back is kept."""
+    area, _, rest = name.partition("_")
+    if _audit is None or _audit.reads is None or not _audit.reads.enabled or area == "icloud":     # icloud_: the clock and the diagnostics
+        return
+    verb, _, noun = rest.partition("_")
+    details = {k: v for k in (*_READ_WHERE, "path", *_READ_ASKED, *_READ_IDS) if isinstance(v := kwargs.get(k), (str, int, list)) and v not in ("", [])}
+    if name == "mail_list_changes":
+        details.pop("since", None)              # there it is an opaque token, not a date
+    if area == "maps":
+        details, error = {}, ""                 # addresses and positions, often the owner's own; the error quotes them
+    if kwargs.get("all_folders"):
+        details.pop("folder", None)
+        where = " in all folders"
+    else:
+        where = next((f" in {details[k]}" for k in _READ_WHERE if k in details), "")
+    if "path" in details:
+        where = f" in “{details['path']}”" if verb == "search" else f" “{details['path']}”"
+    asked = [form.format(details[k]) for k, form in _READ_ASKED.items() if k in details]
+    uids = details.get("uids", details.get("uid")) if area == "mail" else None
+    number = "" if uids is None else "uid " + (", ".join(map(str, uids)) if isinstance(uids, list) else str(uids))
+    if subjects:
+        subjects = details["subjects"] = list(dict.fromkeys(clean(x) for x in subjects))
+        number = f" ({number})" if number and not isinstance(uids, list) else ""
+        asked.append(", ".join(f"“{x}”" for x in subjects[:5]) + (f" and {len(subjects) - 5} more" if len(subjects) > 5 else "") + number)
+    elif number:
+        asked.append(number)
+    what = noun.replace("_", " ")
+    if area.rstrip("s") not in what:            # "Read health day", "Listed notes folders": the noun alone does not say which app
+        what = f"{'iMessage' if area == 'imessage' else area} {what}"
+    summary = f"{_READ_PAST.get(verb, verb)} {what}{where}" + (f": {', '.join(asked)}" if asked else "")
+    who, cid = _caller()
+    _audit.reads.record(f"read.{area}", actor=who, via=cid, ok=ok, summary=summary[0].upper() + summary[1:] if ok else f"Tried: {summary}",
+                        tool=name, error=error[:200] if error else None, **details)
+
+
+def _audit_call(name: str, kwargs: dict[str, Any], ok: bool, out: Any = None, error: str = "", subjects: list[str] | None = None) -> None:
     """One line in the activity log for a tool that changes something: who, which tool, the target, never a body or a password."""
-    if _audit is None or name not in _WRITE_TOOLS:
+    if name not in _WRITE_TOOLS:
+        return _audit_read(name, kwargs, ok, error, subjects or [])
+    if _audit is None:
         return
     area, _, rest = name.partition("_")
     verb, _, noun = rest.partition("_")
@@ -320,7 +368,7 @@ def _guard(fn=None, *, lane: str = "main"):
             call = functools.partial(run, holder, *args, **kwargs)
             pool = _mac_executor if lane == "mac" else _executor
             out = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(pool, call), timeout=_tool_timeout)
-            _audit_call(name, kwargs, True, out)
+            _audit_call(name, kwargs, True, out, subjects=holder.get("subjects"))
             return out
         except asyncio.TimeoutError as e:
             _audit_call(name, kwargs, False, error="timed out; it may still have completed")
@@ -502,6 +550,8 @@ def create_server(s: Settings) -> tuple[MCPServer, OwnerOAuthProvider | None]:
         return mcp, None
     provider = OwnerOAuthProvider(s)
     _audit = AuditLog(s.data_dir, s.audit_keep_days, enabled=s.audit_log)
+    _audit.reads = AuditLog(s.data_dir, s.audit_keep_days, enabled=s.audit_log and s.audit_reads, file=READS_FILE)
+    TICKER.add(_audit.prune_hourly)
     _audit_provider = provider
     provider.audit = _audit                     # the connect page records which apps were approved
     auth = AuthSettings(
@@ -952,6 +1002,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 body_html: BodyHtml = None,
                 attachments: Attachments = None,
                 draft: Draft = False,
+                from_address: FromAddress = None,
             ) -> dict[str, Any]:
                 """Compose a new email from scratch and send it, or save it to Drafts with draft=true.
 
@@ -961,12 +1012,13 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - body is plain text; body_html, if given, goes alongside it as multipart/alternative. The owner's signature (EMAIL_SIGNATURE) is appended to both.
                 - Each attachment may be at most MAX_ATTACHMENT_BYTES (default 5 MB).
                 - Omitted cc, bcc, body_html and attachments are simply left out.
+                - from_address: only the account's address or one of SENDER_ADDRESSES; any other is refused.
                 - draft=true only saves to Drafts: no approval, no recipient checks, nothing leaves.
                 Behavior:
                 - With SEND_REQUIRES_APPROVAL=true (the default) the message is NOT sent: it is queued on the owner's approval page (expires after 24 h by default) or, on a local server, saved to Drafts for the owner to send. With it off, it goes out at once and a copy is saved to Sent.
                 - Recipients are checked first: at most MAX_RECIPIENTS (default 25) across to, cc and bcc, and only SEND_ALLOWLIST addresses if that list is set.
                 - Every call is a new message, so never repeat one to be sure.
-                Returns: {status, recipients, message_id, subject, to, cc}; layout_warnings flags Windows line endings, HTML tags in body, or one long paragraph. status is one of:
+                Returns: {status, recipients, message_id, subject, to, cc, and from if SENDER_ADDRESSES is set}; layout_warnings flags Windows line endings, HTML tags in body, or one long paragraph. status is one of:
                 - sent: saved_to names the Sent folder; refused lists addresses the server rejected.
                 - queued_for_owner_approval: sent=false, outbox_id, approve_at, expires_in_seconds and a notice to tell the owner.
                 - saved_to_drafts_for_owner_approval or draft_saved: folder, but no uid; find it with mail_search_messages(folder='Drafts').
@@ -975,7 +1027,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - a full approval queue: do not retry; tell the owner.
                 - an SMTP failure: if the error says it may have gone out, ask the owner before sending again."""
                 return mail.send(to=to, subject=subject, body=body, body_html=body_html, cc=cc, bcc=bcc,
-                                 attachments=_atts(attachments), draft=draft)
+                                 attachments=_atts(attachments), draft=draft, from_address=from_address)
 
             @tool(annotations=_WRITE)
             @_guard
@@ -1000,7 +1052,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - folder, uid and uidvalidity come from the same mail_search_messages result; omitting uidvalidity skips the renumbering check.
                 - Omit to and the reply goes to Reply-To, else From; for a message you sent yourself it goes to that message's To.
                 - An explicit to replaces the computed To, but reply_all=true still adds the original To and Cc. cc is added to the computed Cc.
-                - Your own address is removed unless it is the only recipient.
+                - Your own addresses are removed unless no one else is left. The reply comes from the one the message was delivered to, if it is in SENDER_ADDRESSES.
                 - body is only your new text: the signature follows it, then 'On <date>, <sender> wrote:' and the quote unless quote_original=false. An HTML quote is built only when body_html is given.
                 Behavior:
                 - Same gates as mail_send_message: with SEND_REQUIRES_APPROVAL=true (the default) the reply is queued (or saved to Drafts on a local server), NOT sent; with it off it goes out at once; draft=true only saves it.
@@ -1027,6 +1079,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 note_html: Annotated[str | None, _d("Optional HTML version of the note.")] = None,
                 draft: Draft = False,
                 uidvalidity: UidValidity = None,
+                from_address: FromAddress = None,
             ) -> dict[str, Any]:
                 """Forward one received message inline to new recipients, with a 'Fwd:' subject, the original header block and, by default, its attachments.
 
@@ -1045,7 +1098,8 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - an unusable or disallowed address.
                 - an SMTP failure: as for mail_send_message."""
                 return mail.forward(folder, uid, to, note=note, note_html=note_html, cc=cc, bcc=bcc,
-                                    include_attachments=include_attachments, draft=draft, uidvalidity=uidvalidity)
+                                    include_attachments=include_attachments, draft=draft, uidvalidity=uidvalidity,
+                                    from_address=from_address)
 
             @tool(annotations=_WRITE)
             @_guard
@@ -1191,7 +1245,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                                   to: Annotated[list[str] | None, _d("New recipients; omit to keep.")] = None, cc: Cc = None, bcc: Bcc = None,
                                   subject: Annotated[str | None, _d("New subject; omit to keep.")] = None,
                                   body: Annotated[str | None, _d("New plain-text body (the signature is added); omit to keep the current body.")] = None,
-                                  body_html: BodyHtml = None, attachments: Attachments = None,
+                                  body_html: BodyHtml = None, attachments: Attachments = None, from_address: FromAddress = None,
                                   folder: Annotated[str, _d("Where the draft is; default Drafts.")] = "Drafts") -> dict[str, Any]:
                 """Change a draft saved in Drafts by saving a new version and moving the old one to Trash; only the fields you pass change, and nothing is sent.
 
@@ -1212,7 +1266,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - 'No message with uid' or out-of-date uids: search Drafts again.
                 - 'is not a saved draft', an unusable address, or an oversized attachment."""
                 return mail.update_draft(uid, folder=folder, uidvalidity=uidvalidity, to=to, cc=cc, bcc=bcc, subject=subject,
-                                         body=body, body_html=body_html, attachments=_atts(attachments))
+                                         body=body, body_html=body_html, attachments=_atts(attachments), from_address=from_address)
 
             @tool(annotations=_WRITE)
             @_guard

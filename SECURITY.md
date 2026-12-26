@@ -118,6 +118,7 @@ By default the server:
 To tighten a deployment further:
 
 - Set `READ_ONLY=true` if agents only need to read, or `ALLOW_SEND=false` to allow drafts only.
+- Set `APPROVAL_LOCKED=true` with `DASHBOARD_SETTINGS=view` or `off`: the server then only starts while mail waits for your approval.
 - Use `SEND_ALLOWLIST` to restrict who can receive mail, and keep `ALLOW_CALENDAR_INVITES=false` unless you need it.
 - Only enable the Mac areas you use (`ENABLE_REMINDERS`, `ENABLE_NOTES`, `ENABLE_DRIVE`), and keep the bridge port on your LAN or VPN.
 - Have your client ask before the send, reply, forward and delete tools run (in Claude, "ask before use").

@@ -303,7 +303,7 @@ With the default `SEND_REQUIRES_APPROVAL=true`, `mail_send_message`, `mail_reply
 `https://<your-host>/dashboard` is where you look after the server: what is waiting for your approval, what agents changed, which apps are connected, and whether mail, calendar and contacts answer. It works on a phone (tab bar) and on a computer (sidebar), in light and dark mode.
 
 - **Sign in with a passkey.** Sign in once with the owner password, then add a passkey under Security: Face ID, Touch ID or a security key from then on. A passkey only works on your server's own address, so a look-alike page cannot use it. Once you have one, `OWNER_PASSWORD_LOGIN=false` turns password sign-in off. Passkeys need the optional `webauthn` package (`pip install "icloud-mcp-server[passkey]"`); the Docker image has it.
-- **Activity.** Every write an agent makes (moving mail, changing an event, editing a contact), every approval and discard, every sign-in and failed attempt, and every app you connect or sign out is recorded in `DATA_DIR/audit.jsonl`, with names, addresses and subjects but never message bodies, passwords or tokens. Each entry carries the hash of the one before it, and the Activity page says whether the file was changed afterwards. Entries are kept for `AUDIT_KEEP_DAYS` (90). Turn it off with `AUDIT_LOG=false`.
+- **Activity.** Every write an agent makes (moving mail, changing an event, editing a contact), every approval and discard, every sign-in and failed attempt, and every app you connect or sign out is recorded in `DATA_DIR/audit.jsonl`, with names, addresses and subjects but never message bodies, passwords or tokens. Each entry carries the hash of the one before it, and the Activity page says whether the file was changed afterwards. Entries are kept for `AUDIT_KEEP_DAYS` (90). Turn it off with `AUDIT_LOG=false`. With `AUDIT_READS=true` each search and read is recorded too, in `DATA_DIR/reads.jsonl` and under its own filter on the page: where the agent looked, what it asked for (search words, addresses, iMessage chats, people and places in Photos, Drive paths, which health figures and dates) and, for each message it opened, the subject and uid. Nothing else that came back is kept: no text, sender or attachment, and a search records none of its results.
 - **Calendar invitations can wait for you too.** With `ALLOW_CALENDAR_INVITES=approve`, a calendar change that makes iCloud email other people (an event with guests created, changed or cancelled, or your answer to an invitation) is held on the Approvals page instead of written. Approving writes exactly what you saw, and only if the event has not changed since; otherwise nothing is written and the page says so. Moving an event to another calendar sends no email and is not held.
 - **Settings.** Everything the server does can be changed under Settings: areas and tools, how mail is sent, invitations, contacts, the Mac helper, read-only mode and the dashboard itself. A value that comes from the environment says so at the field, and values set there are listed with a Reset button. Changes are stored in `DATA_DIR/settings.json`, win over the environment and apply after a restart (one button). The server checks that it could start with the new values before it saves them, and a change that weakens protection asks you to sign in again. Where the server listens, how apps sign in and what it connects to stay in the environment and are only shown. `DASHBOARD_SETTINGS=view` shows settings without changing them; `off` ignores `settings.json`.
 - **Live, and installable.** An open Overview or Approvals page shows new requests within 15 seconds without a reload, and Send and Discard work in place: you can open a request on the Overview and approve it in its row, and a discard can be undone for five seconds. The page checking for news does not count as use, so an open tab still signs out after `DASHBOARD_SESSION_MINUTES`. In Chrome and Edge, or with Add to Home Screen in Safari, the dashboard installs as an app. Its service worker caches nothing, so no mail ends up stored in the browser.
@@ -540,6 +540,7 @@ Tools that save an agent guesswork:
   what you still owe, without newsletters.
 - `calendar_create_event` reports overlapping events and likely duplicates, and can refuse to create either;
   `calendar_list_events` with `needs_reply` finds invitations still waiting for an answer.
+- `SENDER_ADDRESSES` lists the other addresses you send from: a reply comes from the one the message was delivered to.
 - `OWNER_ADDRESSES` lists your aliases, so invitations sent to them count as yours.
 
 With many tools some clients choose less reliably: `TOOLS=essential` loads a smaller core set, and `TOOLS=mail,calendar`
@@ -583,7 +584,7 @@ Enable it in `.env` with any of `ENABLE_REMINDERS=true`, `ENABLE_NOTES=true`, `E
 
 ## Configuration
 
-Everything is an environment variable. [`.env.example`](https://github.com/epinethrone/icloud-mcp/blob/main/.env.example) has a comment for each one.
+Everything is an environment variable. [`.env.example`](https://github.com/epinethrone/icloud-mcp/blob/main/.env.example) has a comment for each one. A switch is `true`, `yes`, `on` or `1`, or `false`, `no`, `off` or `0`; anything else stops the server at start, with the name of the setting.
 
 <details>
 <summary><b>All settings</b></summary>
@@ -619,6 +620,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `READ_ONLY` | false | No sending (not even drafts), moving, deleting, or calendar, contact, reminder, note or file changes |
 | `ALLOW_SEND` | true | false = agents can only save drafts |
 | `SEND_REQUIRES_APPROVAL` | true | Queue outgoing mail for browser approval (locally: save it to Drafts). `false` sends directly: a prompt-injected agent can then send in one call, with no human check (injection = send) |
+| `APPROVAL_LOCKED` | false | Refuse to start unless `SEND_REQUIRES_APPROVAL` is on and the dashboard cannot turn it off (`DASHBOARD_SETTINGS` is `view` or `off`) |
 | `OUTBOX_TTL_SECONDS`, `OUTBOX_MAX` | 86400, 20 | Queue lifetime and size |
 | `DRAFT_WHILE_WAITING` | false | Mail waiting for your approval is also saved in Drafts. Approving or discarding it moves the draft to Trash; if you send, edit or delete the draft in Mail, the waiting copy can no longer be sent. The server takes it off the queue by itself: it looks every minute in the first ten minutes, then ever less often (after five hours, every half hour), and when you open the dashboard. If the mail app leaves the draft behind, the server looks for the same message among what was added to Sent since (best effort). An agent can change such a draft, and the new version then waits, but cannot move or delete it |
 | `ALLOW_CALENDAR_INVITES` | false | Allow attendees (iCloud then emails invitations, updates and cancellations): `true` sends them as the agent makes the change, so a prompt-injected agent can invite in one call (injection = send); or `approve` to hold each such change for you on the dashboard |
@@ -638,7 +640,8 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `CALDAV_AUTH` | auto | `basic` sends Basic credentials with the first request instead of waiting for a 401 (only over https or to this computer); `auto` does that for iCloud and a local server, and negotiates (Basic or Digest) with others |
 | `WARMUP_ON_START` | true | Sign in to mail, calendar and contacts in the background right after start, so the first call is fast |
 | `TOOL_WORKERS` | 8 | Tool calls that can run at the same time |
-| `OWNER_ADDRESSES` | (none) | More addresses that are yours (aliases), so invitations to them count as yours |
+| `SENDER_ADDRESSES` | (none) | More addresses you send from (iCloud aliases or your custom domains), comma-separated. A reply comes from the one your mail server delivered the message to, everything else from `ICLOUD_EMAIL_ADDRESS` unless you ask your agent for another one of these; any other From address is refused. They count as `OWNER_ADDRESSES` too |
+| `OWNER_ADDRESSES` | (none) | More addresses that are yours (aliases), so invitations to them count as yours and a reply to all leaves them out |
 | `AGENT_NOTES_FILE` | (none) | Your own rules for agents, added to the instructions and served as `icloud://agent-notes` (see `docs/agent-notes.example.md`) |
 | `DATA_DIR` | `./data` (`/data` in Docker) | OAuth state and the outbox |
 | `ADMIN_PORT` | off | Loopback-only admin API for the menu bar app (its token is `admin-token` in `DATA_DIR`) |
@@ -646,6 +649,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `OWNER_PASSWORD_LOGIN` | true | `false` = the dashboard signs in with a passkey only, once one exists |
 | `DASHBOARD_SESSION_MINUTES` | 30 | A dashboard sign-in ends after this long without use (12 hours at most) |
 | `AUDIT_LOG`, `AUDIT_KEEP_DAYS` | true, 90 | The activity log in `DATA_DIR/audit.jsonl` and how many days it keeps |
+| `AUDIT_READS` | false | Also record what agents search and read, in `DATA_DIR/reads.jsonl`: where they looked, what they asked for (also iMessage chats, people and places in Photos, Drive paths, which health figures and dates) and the subjects of messages they opened, never their text. Needs `AUDIT_LOG` |
 | `DASHBOARD_SETTINGS` | edit | `view` = settings are shown on the dashboard but not changed there; `off` = `DATA_DIR/settings.json` is ignored |
 | `OAUTH_ALLOWED_REDIRECT_HOSTS` | `claude.ai,claude.com,chatgpt.com,chat.openai.com,localhost,127.0.0.1` | Where sign-in may return a client: Claude, ChatGPT, and local clients such as Codex. Every sign-in still needs the owner password |
 | `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL` | 3600, 30 days | Token lifetimes (refresh tokens rotate) |
