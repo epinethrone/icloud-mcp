@@ -5,6 +5,18 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **A reply to all no longer goes to your own other addresses.** Replies left out only the From address. They now leave out every
+  address that is yours: the Apple ID, the mail logins and `OWNER_ADDRESSES`. `name@icloud.com`, `name@me.com` and `name@mac.com`
+  count as one person, also for invitations, and `mail_find_correspondent` no longer lists you under another address. One you name
+  in `cc` yourself is kept.
+
+- **Replies can come from the address that received the message.** With `SENDER_ADDRESSES` (off when empty) you list the iCloud
+  aliases and custom-domain addresses you send from. A reply then comes from the one your mail server says the message was
+  delivered to. To and Cc count only when it does not say, because a sender can write any address there. `from_address` on
+  `mail_send_message`, `mail_forward_message` and `mail_update_draft` picks one for other mail, and the result names the address
+  that was used. While the setting lists an address, mail from any other one is refused, when it is queued and again when you
+  approve it. If you empty the setting, that check is off: a message that already waits from another address can still be
+  approved, and the approval page shows that address. An entry that is not a plain address stops the server.
 - **The sender list and bulk clean-up work on more than one message again.** Since 0.13.0, with imapclient 4.0 or later (the Docker
   image has 4.3.0), `mail_list_senders`, `mail_run_bulk_action` and `mail_undo_bulk_action` stopped with "invalid literal for int()"
   as soon as two messages were involved. They stopped before anything was moved or marked, so no mail was changed.

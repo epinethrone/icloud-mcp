@@ -228,6 +228,7 @@ class Settings:
     contacts_allow_email_changes: bool = True  # CONTACTS_ALLOW_EMAIL_CHANGES: false = agents cannot add or replace emails/phones on cards
     mail_max_age_days: int = 0              # MAIL_MAX_AGE_DAYS: 0 = whole mailbox; N = searches never reach further back than N days
     safety_screen: str = ""                 # SAFETY_SCREEN: "" (built-in patterns) or "command:<path>" (the owner's own classifier)
+    sender_addresses: tuple[str, ...] = ()  # SENDER_ADDRESSES: more addresses mail may be sent from; a reply uses the one that got the message
     approval_locked: bool = False           # APPROVAL_LOCKED: refuse to start unless mail approval is on and the dashboard cannot turn it off
     owner_addresses: tuple[str, ...] = ()   # OWNER_ADDRESSES: more addresses that are the owner's (aliases), e.g. on invitations
     shortcuts_allow: tuple[str, ...] = ()   # SHORTCUTS_ALLOW: exact Shortcut names the assistant may run (the Mac keeps its own list too)
@@ -351,6 +352,7 @@ class Settings:
             contacts_allow_email_changes=_bool("CONTACTS_ALLOW_EMAIL_CHANGES", True),
             mail_max_age_days=max(0, _int("MAIL_MAX_AGE_DAYS", 0)),
             safety_screen=_str("SAFETY_SCREEN"),
+            sender_addresses=tuple(a.lower() for a in _list("SENDER_ADDRESSES")),
             approval_locked=_bool("APPROVAL_LOCKED", False),
             owner_addresses=tuple(a.strip().lower() for a in _list("OWNER_ADDRESSES") if a.strip()),
             shortcuts_allow=tuple(n.strip() for n in _str("SHORTCUTS_ALLOW").split(";" if ";" in _str("SHORTCUTS_ALLOW") else ",") if n.strip()),
@@ -370,9 +372,11 @@ class Settings:
     # ------------------------------------------------------------------
     @property
     def own_addresses(self) -> set[str]:
-        """Every address that is the owner: the account address, the Apple ID, the mail logins and OWNER_ADDRESSES."""
-        return {a.strip().lower() for a in (self.email_address, self.username, self.imap_username, self.smtp_username,
-                                            *self.owner_addresses) if a and "@" in a}
+        """Every address that is the owner: the account address, the Apple ID, the mail logins, SENDER_ADDRESSES and OWNER_ADDRESSES."""
+        own = {a.strip().lower() for a in (self.email_address, self.username, self.imap_username, self.smtp_username,
+                                           *self.sender_addresses, *self.owner_addresses) if a and "@" in a}
+        apple = ("icloud.com", "me.com", "mac.com")        # one mailbox under up to three names
+        return own | {f"{a.rpartition('@')[0]}@{d}" for a in own if a.rpartition("@")[2] in apple for d in apple}
 
     @property
     def effective_tool_timeout(self) -> int:
@@ -402,6 +406,9 @@ class Settings:
         missing = [n for n, v in (("ICLOUD_USERNAME", self.username), ("ICLOUD_APP_PASSWORD", self.app_password)) if not v]
         if missing:
             raise SystemExit(f"Missing required environment variable(s): {', '.join(missing)}")
+        for a in self.sender_addresses:
+            if not re.fullmatch(r"[^@\s<>,;:\"()]+@[^@\s<>,;:\"()]+\.[^@\s<>,;:\"().]+", a):
+                raise SystemExit(f"SENDER_ADDRESSES: {a!r} is not a plain email address. Separate the addresses with commas, without names.")
         for name, mode in (("IMAP_SECURITY", self.imap_security), ("SMTP_SECURITY", self.smtp_security)):
             if mode not in ("ssl", "starttls", "none"):      # anything else would sign in without encryption
                 raise SystemExit(f"{name}={mode!r} must be ssl, starttls or none. Nothing was started; correct the setting.")

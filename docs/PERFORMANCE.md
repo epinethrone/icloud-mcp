@@ -414,4 +414,5 @@ when the five single-item permanent deletes (one reminder, one smart list, one t
 calendar event) each gained a confirm_token parameter and the longer two-step descriptions that go with it
 (helper 0.9.10 for the reminder preview). The parameter-schema budget moved from 56,000 to 57,000 for the same change.
 Both moved again for the calendar import and export tools: the list budget to 234,000 and the parameter-schema
-budget to 57,500.
+budget to 57,500. And again for `from_address` on `mail_send_message`, `mail_forward_message` and `mail_update_draft`: to 235,000
+and 58,000.

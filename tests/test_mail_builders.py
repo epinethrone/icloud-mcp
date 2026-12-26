@@ -85,6 +85,26 @@ def test_reply_to_own_sent_message_goes_to_original_recipients():
     assert [a for _, a in parse_addrs(build_reply(o, sender=ME, body="ping")["To"])] == ["dave@x.org"]
 
 
+OWN = {"me@icloud.com", "me@me.com", "work@example.com"}
+
+
+@pytest.mark.parametrize("headers,to,cc", [
+    ("From: jane@example.org\r\nTo: me@icloud.com, work@example.com, bob@example.org\r\nCc: me@me.com, carol@example.org", ["jane@example.org", "bob@example.org"],
+     ["carol@example.org"]),
+    ("From: work@example.com\r\nTo: me@icloud.com, bob@example.org", ["bob@example.org"], []),          # a message I sent
+    ("From: work@example.com\r\nTo: me@icloud.com", ["work@example.com"], []),                          # one I sent to myself
+])
+def test_reply_all_leaves_out_every_address_of_the_owner(headers, to, cc):
+    r = build_reply(parse(headers + "\r\nSubject: s\r\nMessage-ID: <1@x>\r\n\r\nhi\r\n"), sender=ME, body="ok", reply_all=True, own=OWN)
+    assert [a for _, a in parse_addrs(r["To"])] == to and [a for _, a in parse_addrs(r["Cc"] or "")] == cc
+
+
+def test_an_own_address_passed_explicitly_stays():
+    r = build_reply(ORIG, sender=ME, body="ok", to=[("", "bob@example.org"), ("", "work@example.com")], cc=[("", "me@me.com")], own=OWN)
+    assert [a for _, a in parse_addrs(r["To"])] == ["bob@example.org", "work@example.com"]
+    assert [a for _, a in parse_addrs(r["Cc"])] == ["me@me.com"]
+
+
 def test_reply_html_is_multipart_alternative_with_blockquote():
     r = build_reply(ORIG, sender=ME, body="plain", body_html="<p>rich</p>")
     assert r.get_content_type() == "multipart/alternative"

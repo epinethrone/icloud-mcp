@@ -235,7 +235,9 @@ def _area_on(s: Settings, tool: str) -> bool:
 def _owner_block(s: Settings) -> str:
     who = f"{s.display_name} <{s.email_address}>" if s.display_name else s.email_address
     cal = s.default_calendar or "the account's main calendar"
-    return (f"OWNER: {who}. 'Me', 'myself' and 'my' mean this person and address. Timezone: {s.default_timezone} (times without "
+    also = (f" The owner also sends mail from {', '.join(s.sender_addresses)}: a reply comes from the address that was written to, "
+            "and for other mail from_address picks one." if s.sender_addresses and s.enable_mail else "")
+    return (f"OWNER: {who}. 'Me', 'myself' and 'my' mean this person and address.{also} Timezone: {s.default_timezone} (times without "
             f"an offset are read in it; pass timezone= to override). New events go to {cal} unless a calendar is named.\n\n")
 
 
