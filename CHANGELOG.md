@@ -5,6 +5,20 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **A line separator in a name or subject no longer breaks the activity log.** A text with U+2028, U+2029 or U+0085 in it split its
+  line in two when the log was read: the entry was missing on the Activity page, which said the log had been changed.
+
+- **The activity log can also record what agents read.** `AUDIT_READS=true` (off by default) writes one line for each tool call that
+  only reads: the app, the tool, where it looked, what it asked for and the subjects of the messages it opened, never their text.
+  What it asked for can be search words, an address, an iMessage chat, a person or place in Photos, a Drive path, or which health
+  figures and dates. For Maps the line does not say which place, and the clock and the two diagnostics are left out. These lines go to
+  `DATA_DIR/reads.jsonl`, are kept for `AUDIT_KEEP_DAYS` and have their own filter on the Activity page; the other lists and the
+  Overview do not change.
+
+- **Old activity entries go on time.** They were dropped only when a new one was written, so on a quiet server, or with
+  `AUDIT_LOG=false`, they stayed longer than `AUDIT_KEEP_DAYS`. The server now looks every hour.
+- **The Activity page opens faster when the log is long.** It checks the entries added since the last look, and all of them again
+  when an older one was changed.
 - **A send that broke off is no longer offered for a second approval.** When the connection was lost after the message had been
   handed to the mail server, it went back in the queue as "not sent", and approving it again could deliver it twice. It now
   leaves the queue, a copy goes to Drafts, and the approval pages say for three days that it may or may not have gone out, also
