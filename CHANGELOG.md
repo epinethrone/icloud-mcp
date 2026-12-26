@@ -11,6 +11,8 @@ Update the Mac helper before the server whenever its version changes.
   **Before upgrading**, check that your switches are true, yes, on or 1, or false, no, off or 0, and that `CALDAV_AUTH`, if you set
   it, is `auto` or `basic`: any other value was read as `auto`, and now stops the server too. New and off by default:
   `APPROVAL_LOCKED=true` refuses to start unless mail approval is on and the dashboard cannot turn it off.
+- **python-multipart 0.0.37 in the Docker image, for CVE-2026-149228**, about form bodies that take very long to parse. It is fixed
+  in 0.0.35, which is now the oldest version pip and uvx install with this server.
 
 ## 0.14.1
 
