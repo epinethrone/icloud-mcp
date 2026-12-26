@@ -583,7 +583,7 @@ Enable it in `.env` with any of `ENABLE_REMINDERS=true`, `ENABLE_NOTES=true`, `E
 
 ## Configuration
 
-Everything is an environment variable. [`.env.example`](https://github.com/epinethrone/icloud-mcp/blob/main/.env.example) has a comment for each one.
+Everything is an environment variable. [`.env.example`](https://github.com/epinethrone/icloud-mcp/blob/main/.env.example) has a comment for each one. A switch is `true`, `yes`, `on` or `1`, or `false`, `no`, `off` or `0`; anything else stops the server at start, with the name of the setting.
 
 <details>
 <summary><b>All settings</b></summary>
@@ -619,6 +619,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `READ_ONLY` | false | No sending (not even drafts), moving, deleting, or calendar, contact, reminder, note or file changes |
 | `ALLOW_SEND` | true | false = agents can only save drafts |
 | `SEND_REQUIRES_APPROVAL` | true | Queue outgoing mail for browser approval (locally: save it to Drafts). `false` sends directly: a prompt-injected agent can then send in one call, with no human check (injection = send) |
+| `APPROVAL_LOCKED` | false | Refuse to start unless `SEND_REQUIRES_APPROVAL` is on and the dashboard cannot turn it off (`DASHBOARD_SETTINGS` is `view` or `off`) |
 | `OUTBOX_TTL_SECONDS`, `OUTBOX_MAX` | 86400, 20 | Queue lifetime and size |
 | `ALLOW_CALENDAR_INVITES` | false | Allow attendees (iCloud then emails invitations, updates and cancellations): `true` sends them as the agent makes the change, so a prompt-injected agent can invite in one call (injection = send); or `approve` to hold each such change for you on the dashboard |
 | `SEND_ALLOWLIST` | empty | Only these addresses or domains may receive mail (`@example.org,friend@example.com`) |
