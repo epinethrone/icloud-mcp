@@ -67,7 +67,13 @@ def _bool(name: str, default: bool) -> bool:
     v = _env(name)
     if v is None or v.strip() == "":
         return default
-    return v.strip().lower() in ("1", "true", "yes", "on")
+    value = v.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    # Never guess: read as "off", a slip in SEND_REQUIRES_APPROVAL would let mail out without the owner.
+    raise SystemExit(f"{name}={v.strip()!r} is neither true nor false. Nothing was started; correct the setting.")
 
 
 OVERRIDES_FILE = "overrides.json"      # in DATA_DIR: credentials changed from the admin API (the menu bar app)
@@ -118,7 +124,7 @@ def keychain_password(account: str, service: str = "icloud-mcp") -> str:
     import subprocess
     import sys
 
-    if sys.platform != "darwin" or not account or os.environ.get("ICLOUD_KEYCHAIN", "true").lower() in ("0", "false", "no", "off"):
+    if sys.platform != "darwin" or not account or not _bool("ICLOUD_KEYCHAIN", True):
         return ""
     try:
         r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", service, "-a", account, "-w"],
@@ -222,6 +228,7 @@ class Settings:
     contacts_allow_email_changes: bool = True  # CONTACTS_ALLOW_EMAIL_CHANGES: false = agents cannot add or replace emails/phones on cards
     mail_max_age_days: int = 0              # MAIL_MAX_AGE_DAYS: 0 = whole mailbox; N = searches never reach further back than N days
     safety_screen: str = ""                 # SAFETY_SCREEN: "" (built-in patterns) or "command:<path>" (the owner's own classifier)
+    approval_locked: bool = False           # APPROVAL_LOCKED: refuse to start unless mail approval is on and the dashboard cannot turn it off
     owner_addresses: tuple[str, ...] = ()   # OWNER_ADDRESSES: more addresses that are the owner's (aliases), e.g. on invitations
     shortcuts_allow: tuple[str, ...] = ()   # SHORTCUTS_ALLOW: exact Shortcut names the assistant may run (the Mac keeps its own list too)
     admin_port: int = 0           # ADMIN_PORT: loopback-only admin API for the menu bar app (0 = off); never the tunnelled port
@@ -241,12 +248,15 @@ class Settings:
     def from_env(cls, dashboard_values: dict[str, str] | None = None) -> "Settings":
         """The environment, with the owner's dashboard settings on top (or `dashboard_values` instead, to test a change)."""
         global _dashboard_values
+        mode = os.environ.get("DASHBOARD_SETTINGS", "edit").strip().lower() or "edit"
+        if mode not in ("edit", "view", "off"):              # a slip in "off" would let settings.json override the environment
+            raise SystemExit(f"DASHBOARD_SETTINGS={mode!r} must be edit, view or off. Nothing was started; correct the setting.")
         values = read_dashboard_settings(os.environ.get("DATA_DIR", "").strip() or "./data") if dashboard_values is None else \
             {k: v for k, v in dashboard_values.items() if k in DASHBOARD_EDITABLE}
         _dashboard_values = values
         try:
             return dataclasses.replace(cls._from_env(), settings_active=tuple(sorted(values)),
-                                       dashboard_settings=(os.environ.get("DASHBOARD_SETTINGS", "edit").strip().lower() or "edit"))
+                                       dashboard_settings=mode)
         finally:
             _dashboard_values = {}
 
@@ -298,7 +308,7 @@ class Settings:
             require_approval=_bool("SEND_REQUIRES_APPROVAL", True),
             outbox_ttl=_int("OUTBOX_TTL_SECONDS", 24 * 3600),
             outbox_max=_int("OUTBOX_MAX", 20),
-            allow_calendar_invites=_bool("ALLOW_CALENDAR_INVITES", False) or _str("ALLOW_CALENDAR_INVITES").lower() == "approve",
+            allow_calendar_invites=_str("ALLOW_CALENDAR_INVITES").lower() == "approve" or _bool("ALLOW_CALENDAR_INVITES", False),
             public_url=_str("MCP_PUBLIC_URL").rstrip("/"),
             owner_password=overrides.get("owner_password") or _str("MCP_OWNER_PASSWORD"),
             data_dir=_str("DATA_DIR", "./data"),
@@ -340,6 +350,7 @@ class Settings:
             contacts_allow_email_changes=_bool("CONTACTS_ALLOW_EMAIL_CHANGES", True),
             mail_max_age_days=max(0, _int("MAIL_MAX_AGE_DAYS", 0)),
             safety_screen=_str("SAFETY_SCREEN"),
+            approval_locked=_bool("APPROVAL_LOCKED", False),
             owner_addresses=tuple(a.strip().lower() for a in _list("OWNER_ADDRESSES") if a.strip()),
             shortcuts_allow=tuple(n.strip() for n in _str("SHORTCUTS_ALLOW").split(";" if ";" in _str("SHORTCUTS_ALLOW") else ",") if n.strip()),
             admin_port=max(0, _int("ADMIN_PORT", 0)),
@@ -389,6 +400,16 @@ class Settings:
         missing = [n for n, v in (("ICLOUD_USERNAME", self.username), ("ICLOUD_APP_PASSWORD", self.app_password)) if not v]
         if missing:
             raise SystemExit(f"Missing required environment variable(s): {', '.join(missing)}")
+        for name, mode in (("IMAP_SECURITY", self.imap_security), ("SMTP_SECURITY", self.smtp_security)):
+            if mode not in ("ssl", "starttls", "none"):      # anything else would sign in without encryption
+                raise SystemExit(f"{name}={mode!r} must be ssl, starttls or none. Nothing was started; correct the setting.")
+        if self.caldav_auth not in ("auto", "basic"):        # anything else was quietly read as auto
+            raise SystemExit(f"CALDAV_AUTH={self.caldav_auth!r} must be auto or basic. Nothing was started; correct the setting.")
+        if self.approval_locked and not self.require_approval:
+            raise SystemExit("APPROVAL_LOCKED is on, but SEND_REQUIRES_APPROVAL is off (in the environment or in DATA_DIR/settings.json). "
+                             "Turn approval on, or remove the lock.")
+        if self.approval_locked and self.dashboard_settings == "edit":
+            raise SystemExit("APPROVAL_LOCKED is on, but the dashboard could turn approval off. Set DASHBOARD_SETTINGS to view or off.")
 
     def _refuse_placeholders(self, checks: list[tuple[str, bool]]) -> None:
         stale = [name for name, is_placeholder in checks if is_placeholder]
