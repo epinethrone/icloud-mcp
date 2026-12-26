@@ -159,6 +159,7 @@ ol.log{list-style:none;margin:0;padding:0}
 ol.log li{display:grid;grid-template-columns:3rem minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid var(--quiet);font-size:15px}
 ol.log li:last-child{border-bottom:0}
 ol.log time{font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
+ol.log span{word-break:break-word}
 /* tab bar (phones) */
 .tabs{position:fixed;left:0;right:0;bottom:0;z-index:2;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;background:var(--bg);
 border-top:1px solid var(--line);padding:4px 4px calc(6px + env(safe-area-inset-bottom,0px))}

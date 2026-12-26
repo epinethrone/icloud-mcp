@@ -67,6 +67,8 @@ OWNER_APPROVAL_NOTICE = (
     "'approve_at'), where they sign in themselves. Tell the owner it is waiting there. You cannot approve, speed up or bypass "
     "this. Never ask for, guess or handle the owner password, and never send the owner to any other address."
 )
+MAYBE_SENT = ("The mail server gave no clear answer while this was being sent, so it may or may not have gone out. It is off the queue, so it cannot "
+              "go out twice from here. Check with the recipient before you send it again.")
 OWNER_DRAFT_NOTICE = (
     "NOT SENT. Owner approval is on, so this message was saved to the Drafts folder instead of being sent. Tell the owner it is "
     "waiting in Drafts; they review it and press Send in Mail themselves. You cannot send it for them."
@@ -75,6 +77,10 @@ OWNER_DRAFT_NOTICE = (
 
 class MailError(Exception):
     """Raised for user-facing mail failures (bad input, refused by server, ...)."""
+
+
+class SendUnknown(MailError):
+    """The connection was lost after the message was handed over and before the server's answer: it may have gone out."""
 
 
 # ---------------------------------------------------------------------------
@@ -1509,6 +1515,7 @@ class MailService:
             found = hidden_text(htm)[0] if htm else ""
             out["hidden_text"] = ({"notice": HIDDEN_NOTICE, "text": found[:4000], **({"truncated": True} if len(found) > 4000 else {})}
                                   if found else {"text": "", "note": "Nothing with words was hidden in this message."})
+        callctx.opened(out["subject"])
         return out
 
     @_retrying
@@ -1520,6 +1527,7 @@ class MailService:
             folder = self.resolve_folder(c, folder)
             raw, _flags, _internal, uv, _ = self._fetch_readable(c, folder, uid, uidvalidity=uidvalidity, want_body=_booking_body)
         out = extract(raw)
+        callctx.opened(out.get("subject"))
         found = warnings_for(out.get("subject"), json.dumps(out.get("items"), ensure_ascii=False))
         return {"notice": UNTRUSTED_NOTICE, "folder": folder, "uid": uid, **({"uidvalidity": uv} if uv is not None else {}), **out,
                 **({"safety_warnings": found} if found else {})}
@@ -1541,6 +1549,7 @@ class MailService:
         msg = mailparts.parse(root, raw) if raw else None
         if msg is None:
             return None
+        callctx.opened(_hdr(msg, "Subject"))
         parts = iter_attachment_parts(msg)
         if not 0 <= index < len(parts):
             return None, len(parts)
@@ -1563,7 +1572,9 @@ class MailService:
                 found = self._attachment_part(c, folder, uv, uid, index)
             if found is None:                                            # unusual structure: read the whole message, as before
                 raw, _, _, _ = self._fetch_raw(c, folder, uid, uidvalidity=uidvalidity)
-                parts = iter_attachment_parts(email.message_from_bytes(raw, policy=policy.default))
+                msg = email.message_from_bytes(raw, policy=policy.default)
+                callctx.opened(_hdr(msg, "Subject"))
+                parts = iter_attachment_parts(msg)
                 found = (parts[index], len(parts)) if 0 <= index < len(parts) else (None, len(parts))
         part, count = found
         if part is None:
@@ -1596,7 +1607,9 @@ class MailService:
             refs = (hdr.text("References") or "").split()
             root = (refs[0] if refs else None) or hdr.text("In-Reply-To") or hdr.text("Message-ID")
             if not root:
-                return {"notice": UNTRUSTED_NOTICE, "root_message_id": None, "messages": self._summaries(c, folder, [uid], uv)}
+                alone = self._summaries(c, folder, [uid], uv)
+                callctx.opened(*(m.get("subject") for m in alone))
+                return {"notice": UNTRUSTED_NOTICE, "root_message_id": None, "messages": alone}
             folders = [folder]
             for alias in ("INBOX", "sent"):
                 with contextlib.suppress(MailError):
@@ -1616,6 +1629,7 @@ class MailService:
                     continue
                 seen_ids.add(key)
                 unique.append(m)
+            callctx.opened(*(m.get("subject") for m in unique))
             return {"notice": UNTRUSTED_NOTICE, "root_message_id": root, "count": len(unique), "messages": unique}
 
     # -- people you correspond with ------------------------------------------------------
@@ -1768,7 +1782,8 @@ class MailService:
         """Hand one message to the SMTP server. The logged-in connection is kept for a minute and checked with NOOP before
         reuse, which saves a TLS handshake and login per send. Every gate (approval, allowlist, recipient cap) is checked by the
         caller before this runs, per message, whatever connection carries it. A send that fails is never retried here: the
-        server may have accepted it."""
+        server may have accepted it, and then the error is SendUnknown."""
+        handed_over = False
         with self._smtp_lock:
             try:
                 if self._smtp is not None:
@@ -1784,6 +1799,7 @@ class MailService:
                 if self._smtp is None:
                     self._smtp = (self._smtp_open(), time.monotonic())
                 conn = self._smtp[0]
+                handed_over = True
                 refused = conn.send_message(msg, from_addr=self.s.email_address, to_addrs=recipients)
                 self._smtp = (conn, time.monotonic())
                 return refused
@@ -1798,7 +1814,13 @@ class MailService:
                 raise MailError(f"Sender address refused ({e.smtp_code}): the From address must be your iCloud address or one of its aliases.") from e
             except (smtplib.SMTPException, OSError) as e:
                 self._smtp_drop(quit=False)                  # a dead or broken connection: QUIT would only wait
-                raise MailError(f"SMTP send failed: {e}. Check Sent before trying again: the message may have gone out. Run icloud_check_health to see which service is failing.") from e
+                if not handed_over:
+                    raise MailError(f"SMTP send failed: {e}. Nothing was sent. Run icloud_check_health to see which service is failing.") from e
+                # Only a 4xx or 5xx answer is a refusal. Without one, nobody knows whether the server took the message.
+                if isinstance(e, smtplib.SMTPNotSupportedError) or (isinstance(e, smtplib.SMTPDataError) and 400 <= e.smtp_code <= 599):
+                    raise MailError(f"SMTP send failed: the server refused the message ({e}). Nothing was sent.") from e
+                raise SendUnknown(f"The mail server gave no clear answer while sending ({e}), so the message may or may not have gone "
+                                  "out. Do not send it again before the owner has checked with the recipient.") from e
 
     def _summary_of(self, msg: EmailMessage) -> dict[str, Any]:
         return {
@@ -2000,21 +2022,41 @@ class MailService:
 
     def release(self, item_id: str) -> dict[str, Any]:
         """Send a queued message. Called only from the owner's approval pages (the dashboard, /outbox), never from an MCP tool."""
-        q = self.outbox.claim(item_id)
+        q = self.outbox.begin_send(item_id, lambda q: str(email.message_from_bytes(q.raw, policy=policy.default)["Subject"] or ""))
         if q is None:
             raise MailError("That message is no longer waiting (already released, discarded or expired).")
         with self._contexts_lock:
             self._contexts.pop(self._context_key(q), None)
+        result = None
         try:
             if not self.s.allow_send:
                 raise MailError("Sending is disabled on this server (ALLOW_SEND=false).")
             msg = email.message_from_bytes(q.raw, policy=policy.default)
             recipients = self._check_recipients(msg)  # current allowlist / cap, not the ones at queue time
             with self.imap() as c:
-                return self._send_and_file(c, msg, q.raw, recipients, q.followup, self._summary_of(msg))
-        except Exception:
-            self.outbox.restore(q)  # not sent: keep it so the owner can retry or discard
-            raise
+                result = self._send_and_file(c, msg, q.raw, recipients, q.followup, self._summary_of(msg))
+        except SendUnknown as e:
+            self.outbox.unsure(q)   # not back in the queue: approving it again could send it twice
+            raise SendUnknown(MAYBE_SENT + (" It is in Drafts, in case you need to send it from Mail." if self._kept_in_drafts(q) else "")) from e
+        except Exception as e:
+            if result is None:
+                self.outbox.restore(q)  # not sent: keep it so the owner can retry or discard
+                raise
+            log.warning("Sent %s, but closing the mailbox connection failed: %s", item_id, e)
+        self.outbox.sent(q)
+        return result
+
+    def _kept_in_drafts(self, q: QueuedMessage) -> bool:
+        """Save a message that left the queue to Drafts, so its text is not lost. One that came from a saved draft is still there."""
+        if (q.followup or {}).get("action") == "trash":
+            return True
+        try:
+            with self.imap() as c:
+                c.append(self.resolve_folder(c, "drafts"), q.raw, flags=[DRAFT, SEEN], msg_time=datetime.now(timezone.utc))
+            return True
+        except Exception as e:  # noqa: BLE001 - the owner is told either way
+            log.warning("Could not save %s to Drafts: %s", q.id, type(e).__name__)
+            return False
 
     def send(self, *, to, subject, body, body_html=None, cc=None, bcc=None, attachments=None, draft=False) -> dict[str, Any]:
         to_p, cc_p, bcc_p = parse_recipients(to, "to"), parse_recipients(cc, "cc"), parse_recipients(bcc, "bcc")

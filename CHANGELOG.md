@@ -8,6 +8,36 @@ Update the Mac helper before the server whenever its version changes.
 - **The sender list and bulk clean-up work on more than one message again.** Since 0.13.0, with imapclient 4.0 or later (the Docker
   image has 4.3.0), `mail_list_senders`, `mail_run_bulk_action` and `mail_undo_bulk_action` stopped with "invalid literal for int()"
   as soon as two messages were involved. They stopped before anything was moved or marked, so no mail was changed.
+- **A line separator in a name or subject no longer breaks the activity log.** A text with U+2028, U+2029 or U+0085 in it split its
+  line in two when the log was read: the entry was missing on the Activity page, which said the log had been changed.
+
+- **The activity log can also record what agents read.** `AUDIT_READS=true` (off by default) writes one line for each tool call that
+  only reads: the app, the tool, where it looked, what it asked for and the subjects of the messages it opened, never their text.
+  What it asked for can be search words, an address, an iMessage chat, a person or place in Photos, a Drive path, or which health
+  figures and dates. For Maps the line does not say which place, and the clock and the two diagnostics are left out. These lines go to
+  `DATA_DIR/reads.jsonl`, are kept for `AUDIT_KEEP_DAYS` and have their own filter on the Activity page; the other lists and the
+  Overview do not change.
+
+- **Old activity entries go on time.** They were dropped only when a new one was written, so on a quiet server, or with
+  `AUDIT_LOG=false`, they stayed longer than `AUDIT_KEEP_DAYS`. The server now looks every hour.
+- **The Activity page opens faster when the log is long.** It checks the entries added since the last look, and all of them again
+  when an older one was changed.
+- **A send that broke off is no longer offered for a second approval.** When the connection was lost after the message had been
+  handed to the mail server, it went back in the queue as "not sent", and approving it again could deliver it twice. It now
+  leaves the queue, a copy goes to Drafts, and the approval pages say for three days that it may or may not have gone out, also
+  when the server itself stopped in the middle of a send. Only a clear refusal, or a connection that never opened, puts it back.
+  An agent that sends directly gets the same answer instead of the advice to look in Sent.
+- **The approval page names a recipient the mail server refused** instead of listing everyone as sent to.
+- **A queue that cannot be saved stays as it was**, so a full disk no longer loses or resends a message, and a damaged
+  `outbox.json` is kept as `outbox.damaged` instead of being overwritten.
+- **A misspelt safety setting stops the server instead of turning the protection off.** `SEND_REQUIRES_APPROVAL=ture` was read as
+  false, so mail went out without approval; the same went for every other switch, for `IMAP_SECURITY` and `SMTP_SECURITY` (an
+  unknown value signed in without encryption) and for `DASHBOARD_SETTINGS`. The server now names the setting and does not start.
+  **Before upgrading**, check that your switches are true, yes, on or 1, or false, no, off or 0, and that `CALDAV_AUTH`, if you set
+  it, is `auto` or `basic`: any other value was read as `auto`, and now stops the server too. New and off by default:
+  `APPROVAL_LOCKED=true` refuses to start unless mail approval is on and the dashboard cannot turn it off.
+- **python-multipart 0.0.37 in the Docker image, for CVE-2026-149228**, about form bodies that take very long to parse. It is fixed
+  in 0.0.35, which is now the oldest version pip and uvx install with this server.
 
 ## 0.14.1
 
