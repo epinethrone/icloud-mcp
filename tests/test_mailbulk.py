@@ -96,8 +96,9 @@ class Mailbox:
         return [uid for uid in self.folders[self.cur] if self._all(crit, self._hdr(uid), self.folders[self.cur][uid]["flags"])]
 
     def fetch(self, uids, items):
+        assert not isinstance(uids, (bytes, str)), "imapclient's fetch takes the uids as numbers, not a uid set"
         out = {}
-        for uid in uids_of(uids):
+        for uid in uids:
             if uid not in self.folders[self.cur]:
                 continue
             m = self.folders[self.cur][uid]

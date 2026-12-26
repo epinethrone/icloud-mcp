@@ -5,6 +5,9 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **The sender list and bulk clean-up work on more than one message again.** Since 0.13.0, with imapclient 4.0 or later (the Docker
+  image has 4.3.0), `mail_list_senders`, `mail_run_bulk_action` and `mail_undo_bulk_action` stopped with "invalid literal for int()"
+  as soon as two messages were involved. They stopped before anything was moved or marked, so no mail was changed.
 - **A line separator in a name or subject no longer breaks the activity log.** A text with U+2028, U+2029 or U+0085 in it split its
   line in two when the log was read: the entry was missing on the Activity page, which said the log had been changed.
 
