@@ -3692,6 +3692,10 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
     mcp._icloud_outboxes = {"mail": approval["mail"].outbox if approval["mail"] is not None else None,
                             "imessage": approval["imessage_outbox"],
                             "calendar": approval["calendar"].outbox if approval.get("calendar") is not None else None}                       # counts for the admin API
+    if provider is not None and any(box is not None for box in mcp._icloud_outboxes.values()):
+        from .events import ApprovalEvents
+        mcp._icloud_events = ApprovalEvents(s.data_dir, paused=is_paused)
+        mcp._icloud_events.attach(mcp._lowlevel_server)
     if (approval["mail"] or approval["imessage_outbox"]) and provider is not None:
         register_outbox_routes(mcp, provider, s, approval["mail"], approval["imessage"], approval["imessage_outbox"], audit=_audit)
     if s.dashboard and provider is not None and _audit is not None:

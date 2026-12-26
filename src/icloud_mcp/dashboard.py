@@ -173,7 +173,8 @@ class ApprovalSource:
         """Do it; return a one-line result for the page. Raises on failure (and puts the item back)."""
         raise NotImplementedError
 
-    def discard(self, q: Any) -> None:
+    def discard(self, q: Any) -> bool:
+        """False when it was no longer waiting: another tab was faster."""
         raise NotImplementedError
 
 
@@ -215,7 +216,7 @@ class MailApprovals(ApprovalSource):
         return f"Sent to {', '.join(r.get('recipients', []))}." + (f" {r['warning']}" if r.get("warning") else "")
 
     def discard(self, q):
-        self.mail.outbox.claim(q.id)
+        return self.mail.outbox.claim(q.id) is not None
 
 
 _AGENT_HINT = "Run icloud_check_health to see which service is failing."
@@ -301,7 +302,7 @@ class CalendarApprovals(ApprovalSource):
             raise
 
     def discard(self, q):
-        self.cal.outbox.claim(q.id)
+        return self.cal.outbox.claim(q.id) is not None
 
 
 class IMessageApprovals(ApprovalSource):
@@ -326,7 +327,7 @@ class IMessageApprovals(ApprovalSource):
         return f"{word}: iMessage to {r.get('to', '')}. {r.get('note', '')}".strip()
 
     def discard(self, q):
-        self.box.claim(q.id)
+        return self.box.claim(q.id) is not None
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1065,6 +1066,10 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         return await asyncio.to_thread(approvals_page, got[1], note, selected=request.query_params.get("item", ""),
                                        refresh=request.headers.get(_LIVE) == "1")
 
+    def decided(src: ApprovalSource, q: Any, decision: str) -> None:
+        if (events := getattr(mcp, "_icloud_events", None)) is not None:
+            events.record(q.id, src.kind, decision)
+
     @mcp.custom_route("/dashboard/approvals/act", methods=["POST"])
     async def approvals_act(request: Request) -> Response:
         got = await checked_form(request)
@@ -1094,7 +1099,8 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         v = await asyncio.to_thread(src.describe, q, ctx.get(q.id))
         who = {"actor": "owner", "via": rec.get("via", "")}
         if action == "discard":
-            await asyncio.to_thread(src.discard, q)
+            if await asyncio.to_thread(src.discard, q):
+                decided(src, q, "discarded")
             audit.record("approval.discarded", **who, summary=f"Discarded {v['badge'].lower()} “{v['title']}”", kind=src.kind)
             return done("Discarded. Nothing was sent.")
         if v["needs_override"] and str(form.get("override", "")) != "1":
@@ -1104,7 +1110,10 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         except Exception as e:  # noqa: BLE001  -- release() puts the item back; the owner can retry or discard
             log.warning("Release of %s %s failed: %s", src.kind, q.id, e)
             audit.record("approval.failed", **who, ok=False, summary=f"Could not send {v['badge'].lower()} “{v['title']}”", kind=src.kind)
+            if getattr(e, "left_queue", False):
+                decided(src, q, "approved")
             return await failed(f"Not sent (still waiting): {for_owner(str(e))}", 502)
+        decided(src, q, "approved")
         audit.record("approval.sent", **who, summary=f"Approved {v['badge'].lower()} “{v['title']}”", kind=src.kind,
                      recipients=[val for k, val in v["rows"] if k in ("To", "Guests", "Will be delivered to")])
         return done(note)
