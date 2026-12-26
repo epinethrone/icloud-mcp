@@ -51,7 +51,7 @@ def env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(MailService, "imap", fake_imap)
     monkeypatch.setattr(MailService, "resolve_folder", lambda self, c, name: {"sent": "Sent Messages", "drafts": "Drafts"}.get(name.lower(), name))
-    monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, rcpts: sent.append((msg, list(rcpts))) or {})
+    monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, rcpts, before=None: (before and before(), sent.append((msg, list(rcpts))), {})[2])
     return s, fake, sent
 
 
@@ -92,11 +92,11 @@ def test_failed_send_stays_queued_and_can_retry(env, monkeypatch):
     s, fake, sent = env
     mail = MailService(s)
     qid = send(mail)["outbox_id"]
-    monkeypatch.setattr(MailService, "_smtp_send", lambda self, m, r: (_ for _ in ()).throw(MailError("SMTP send failed")))
+    monkeypatch.setattr(MailService, "_smtp_send", lambda self, m, r, before=None: (_ for _ in ()).throw(MailError("SMTP send failed")))
     with pytest.raises(MailError):
         mail.release(qid)
     assert [q.id for q in mail.outbox.pending()] == [qid]
-    monkeypatch.setattr(MailService, "_smtp_send", lambda self, m, r: sent.append((m, r)) or {})
+    monkeypatch.setattr(MailService, "_smtp_send", lambda self, m, r, before=None: sent.append((m, r)) or {})
     assert mail.release(qid)["status"] == "sent"
 
 

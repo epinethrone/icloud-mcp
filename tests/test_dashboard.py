@@ -38,7 +38,7 @@ def web(tmp_path, monkeypatch):
 
         monkeypatch.setattr(MailService, "imap", fake_imap)
         monkeypatch.setattr(MailService, "resolve_folder", lambda self, c, name: {"sent": "Sent Messages", "drafts": "Drafts"}.get(name.lower(), name))
-        monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, rcpts: sent.append((msg, list(rcpts))) or {})
+        monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, rcpts, before=None: (before and before(), sent.append((msg, list(rcpts))), {})[2])
         mcp, provider = create_server(s)
         return build_app(s, mcp), mcp, provider, sent
     return make
@@ -309,7 +309,7 @@ async def test_a_failed_calendar_release_points_the_owner_to_the_overview(web, m
 async def test_a_failed_release_points_the_owner_to_the_overview(web, monkeypatch):
     from icloud_mcp.dashboard import MailApprovals
 
-    def fail(self, q):
+    def fail(self, q, seen):
         raise RuntimeError("SMTP authentication failed. Check ICLOUD_USERNAME and the app-specific password. "
                            "Run icloud_check_health to see which service is failing.")
     monkeypatch.setattr(MailApprovals, "release", fail)

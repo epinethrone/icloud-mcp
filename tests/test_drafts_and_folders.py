@@ -52,14 +52,19 @@ class FakeIMAP:
         self.cur = None
 
     def folder_status(self, folder, what):
-        return {b"MESSAGES": len(self.folders[folder])}
+        return {b"MESSAGES": len(self.folders[folder]), b"UIDVALIDITY": self.uv, b"UIDNEXT": self.next_uid + 1}
 
     def search(self, crit):
-        return list(self.folders[self.cur])
+        uids = list(self.folders[self.cur])
+        if crit[0] == "UID":                        # n:* names the last message even when that one is older than n
+            return [u for u in uids if u >= int(crit[1].split(":")[0])] or uids[-1:]
+        return uids
 
     def fetch(self, uids, items):
         out = {}
         for u in uids:
+            if (self.cur, u) not in self.msgs:          # a real server leaves out what is not there
+                continue
             raw, flags = self.msgs[(self.cur, u)]
             out[u] = {b"BODY[]": raw, b"FLAGS": flags, b"INTERNALDATE": None, b"BODY[HEADER.FIELDS (SUBJECT)]": raw.split(b"\r\n\r\n")[0]}
         return out
@@ -111,7 +116,7 @@ def env(tmp_path, monkeypatch):
     imap = FakeIMAP()
     sent = []
     monkeypatch.setattr(MailService, "imap", lambda self, **kw: contextlib.nullcontext(imap))
-    monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, rcpts: sent.append((msg, rcpts)) or {})
+    monkeypatch.setattr(MailService, "_smtp_send", lambda self, msg, rcpts, before=None: (before and before(), sent.append((msg, rcpts)), {})[2])
     return svc, imap, sent
 
 
@@ -176,7 +181,7 @@ def test_sending_the_same_draft_twice_for_approval_queues_it_once(env):
     assert 0 < again["expires_in_seconds"] <= first["expires_in_seconds"]
     changed = svc.update_draft(uid, uidvalidity=7, subject="Lunch on Friday")["uid"]  # a changed draft is a new message
     other = svc.send_draft(changed, uidvalidity=7)
-    assert other["outbox_id"] != first["outbox_id"] and len(svc.outbox.pending()) == 2
+    assert other["outbox_id"] != first["outbox_id"] and [q.id for q in svc.outbox.pending()] == [other["outbox_id"]]     # in the first one's place
 
 
 def test_a_draft_with_its_own_message_id_is_also_reported_as_already_queued(env):
