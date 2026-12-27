@@ -1411,6 +1411,26 @@ class CalendarService:
                 **({"not_read": sorted(not_read), "warning": "These calendars could not be read, so their events are "
                      "missing from the export: " + ", ".join(sorted(not_read))} if not_read else {})}
 
+    @staticmethod
+    def _keep_local_parts(comp: icalendar.Component) -> int:
+        """Leave of an imported event's parts only what stays on the owner's devices; returns how many alarms went. EMAIL and
+        PROCEDURE alarms name an address or a program, a PARTICIPANT is a guest. Places and resources are plain details."""
+        kept, dropped = [], 0
+        for part in comp.subcomponents:
+            if part.name == "PARTICIPANT":
+                continue
+            if part.name == "VALARM":
+                if (_text(part, "action") or "").upper() not in ("DISPLAY", "AUDIO"):
+                    dropped += 1
+                    continue
+                for key in ("attendee", "attach"):       # an address to mail, or a sound file to fetch
+                    if key in part:
+                        del part[key]
+            part.subcomponents = []                      # whatever sits deeper would not be looked at
+            kept.append(part)
+        comp.subcomponents = kept
+        return dropped
+
     def import_events(self, ics_text: str, *, calendar: str | None = None, confirm: bool = False) -> dict[str, Any]:
         """Bring the events of an iCalendar file into one calendar, in two calls like every write that cannot be
         undone: the first call only previews (what would be created, what is already there), the second — with
@@ -1441,6 +1461,7 @@ class CalendarService:
                         "start": _iso(_dt(comp, "dtstart")), "end": _iso(_dt(comp, "dtend")),
                         "recurring": comp.get("rrule") is not None,
                         "guests_not_carried_over": len(_as_list(comp.get("attendee"))),
+                        "alarms_not_carried_over": self._keep_local_parts(comp),
                         "already_on_calendar": uid in existing}
                        for uid, comps in groups.items() for comp in comps]
             base = {"calendar": name, "events": preview, "count": len(preview),
@@ -1818,7 +1839,8 @@ class CalendarService:
         meta = {"op": op, "calendar_url": str(cal.url), "calendar": self._cal_name(cal), "uid": uid,
                 "href": str(obj.url) if obj is not None else None, "etag": etag, "summary": _text(ev, "summary") or "",
                 "start": _iso(ev.get("dtstart").dt) if ev.get("dtstart") is not None else None, "end": _iso(end),
-                "location": _text(ev, "location") or "", "description": (_text(ev, "description") or "")[:4000],
+                "location": _text(ev, "location") or "", "description": _text(ev, "description") or "",
+                "url": _text(ev, "url") or "", "repeats": ev["rrule"].to_ical().decode() if hasattr(ev.get("rrule"), "to_ical") else "",
                 "organizer": org if org and org not in own else None}
         raw = ics.encode() if isinstance(ics, str) else bytes(ics)
         try:

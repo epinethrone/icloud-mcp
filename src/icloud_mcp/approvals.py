@@ -251,7 +251,7 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
             forms = _buttons(kind, q, exp, "Approve and send", override=bool(flagged), similar=d["sent_similar"])
             context = _context_rows(d)
             parts.append(f"""<div class="card"><h2>{html.escape(d['subject'] or '(no subject)')}</h2><table>
-{_row('From', d['from'])}{_row('To', d['to'])}{_row('Cc', d['cc'])}{_row('Bcc', d['bcc'])}
+{_row('From', d['from'])}{_row('To', d['to'])}{_row('Cc', d['cc'])}{_row('Bcc', d['bcc'])}{_row('Replies go to', d['reply_to'])}
 {_row('Will be delivered to', ', '.join(d['envelope_recipients']))}{context}
 </table>{('<p class=warn>Attachments:</p><ul>' + atts + '</ul>') if atts else ''}{flagged}
 {body}<p class="muted">Expires in about {mins} min. Approve only if you asked your agent to send this.</p>{forms}</div>""")
@@ -266,7 +266,7 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
     @mcp.custom_route("/outbox", methods=["POST"])
     async def outbox_post(request: Request) -> Response:
         form = await request.form()
-        source = client_source(request)
+        source = client_source(request, settings.client_ip_header)
         if not provider.login_allowed(source):
             return login("Too many failed attempts. Try again in 15 minutes.", 429)
         if not hmac.compare_digest(str(form.get("password", "")).encode(), settings.owner_password.encode()):

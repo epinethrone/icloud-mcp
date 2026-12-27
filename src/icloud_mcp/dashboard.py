@@ -29,6 +29,7 @@ import importlib.metadata
 import json
 import logging
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -49,6 +50,7 @@ from .auth import client_source
 from .audit import AuditLog
 from .config import Settings, owner_password_problem
 from .mail import DraftGone, SendUnknown
+from .approvals import _preview
 
 log = logging.getLogger(__name__)
 
@@ -227,6 +229,7 @@ class MailApprovals(ApprovalSource):
         d = as_shown(self.mail.describe_queued(q, context))
         body = mail_parts_text(d)
         rows = [("From", d["from"]), ("To", d["to"]), ("Cc", d["cc"]), ("Bcc", d["bcc"]),
+                ("Replies go to", d["reply_to"]),
                 ("Will be delivered to", ", ".join(d["envelope_recipients"]))]
         warnings = approval_warnings(d)
         if d.get("agent_added_recipients"):
@@ -306,7 +309,8 @@ class CalendarApprovals(ApprovalSource):
         m = q.followup or {}
         badge, _ = self._LABELS.get(m.get("op"), ("Calendar", "Approve"))
         when = event_when(m.get("start"), m.get("end"), self.cal.s.default_timezone)
-        rows = [("When", when), ("Calendar", m.get("calendar") or ""), ("Where", m.get("location") or "")]
+        rows = [("When", when), ("Calendar", m.get("calendar") or ""), ("Where", m.get("location") or ""),
+                ("Repeats", m.get("repeats") or ""), ("Link", m.get("url") or "")]
         if m.get("op") == "reply":
             rows.append(("To", m.get("organizer") or ""))
         else:
@@ -320,8 +324,13 @@ class CalendarApprovals(ApprovalSource):
         notes = [f"{effect} {who}.",
                  "Nothing is in your calendar yet." if m.get("op") == "create" else
                  "If the event changes in your calendar before you approve, nothing is written."]
+        # Guests also get what has no row above: comments, attachments, contacts, single occurrences with a text of their own.
+        source = re.sub(r"\r?\n[ \t]", "", q.raw.decode(errors="replace")).replace("\r\n", "\n")
+        heading = "CALENDAR SOURCE of the event" + (" being deleted" if m.get("op") == "delete" else ", exactly as it will be saved")
+        warnings = ["This event is too long to show in full, so guests may get text that is not on this page."] if _preview(source) != source else []
         return {"title": m.get("summary") or "(no title)", "badge": badge, "rows": [(k, v) for k, v in rows if v],
-                "text": m.get("description") or "", "notes": notes, "warnings": [], "needs_override": False}
+                "text": _preview(m.get("description") or "") + f"\n\n{heading}\n" + _preview(source),
+                "notes": notes, "warnings": warnings, "needs_override": bool(warnings)}
 
     def approve_label_for(self, q) -> str:
         return self._LABELS.get((q.followup or {}).get("op"), ("", "Approve"))[1]
@@ -808,7 +817,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         nxt = safe_next(str(form.get("next", "/dashboard")))
         if not d.password_login():
             return signin_page("Sign-in with the owner password is turned off. Use your passkey.", nxt, 403)
-        source = client_source(request)
+        source = client_source(request, s.client_ip_header)
         if not provider.login_allowed(source):
             return signin_page("Too many wrong passwords. Try again in 15 minutes" + (", or use your passkey." if d.passkeys.list() else "."),
                                nxt, 429)
@@ -816,7 +825,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
             provider.record_failure(source)
             log.warning("Failed owner-password attempt on the dashboard")
             record_failure_line("signin.password", "Entered a wrong owner password",
-                                details={"from": request.client.host if request.client else ""})
+                                details={"from": source})
             return signin_page("Incorrect password.", nxt, 401)
         token, rec = d.session(request)
         if rec is not None:                                  # confirming an existing session

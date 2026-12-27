@@ -2340,6 +2340,7 @@ class MailService:
         return {
             "draft": q.draft, "sent_similar": self.sent_similar(q.id), "id": q.id, "created_at": q.created_at, "expires_at": q.expires_at,
             "from": str(msg["From"]), "to": str(msg["To"] or ""), "cc": str(msg["Cc"] or ""), "bcc": str(msg["Bcc"] or ""),
+            "reply_to": ", ".join(str(v) for v in msg.get_all("Reply-To", [])),
             "envelope_recipients": q.recipients, "subject": str(msg["Subject"] or ""), "body": body,
             # The HTML alternative travels with the plain text and is what most mail apps show, so the approval
             # pages must be able to show it too: the source exactly as stored, and its visible text.
@@ -2711,9 +2712,10 @@ class MailService:
         # Read-write (still BODY.PEEK, so no flag changes): sending or replacing the draft then moves it without a second SELECT.
         raw, flags, _, uv = self._fetch_raw(c, folder, uid, readonly=False, uidvalidity=uidvalidity)
         is_draft = any((f.decode() if isinstance(f, bytes) else str(f)).lower() == "\\draft" for f in flags)
-        if folder != self.resolve_folder(c, "drafts") and not is_draft:
-            raise MailError(f"Message {uid} in '{folder}' is not a saved draft. Only drafts (folder Drafts) can be sent or changed "
-                            "this way; to send something new use mail_send_message.")
+        # The flag, not the folder: received mail can be moved into Drafts, and would then go out with a stranger's text and headers.
+        if not is_draft:
+            raise MailError(f"Message {uid} in '{folder}' is not a saved draft. Only messages a mail app or this server saved as a "
+                            "draft can be sent or changed this way; to send something new use mail_send_message.")
         return folder, email.message_from_bytes(raw, policy=policy.default), uv
 
     def send_draft(self, uid: int, *, folder: str = "Drafts", uidvalidity: int | None = None) -> dict[str, Any]:
