@@ -2280,10 +2280,13 @@ class MailService:
         if waiting and now - self._looked_at >= max(LOOK_SECONDS, (time.time() - max(waiting)) / 10):
             self.drop_dealt_with()
 
-    def discard(self, item_id: str) -> str:
-        """Drop a waiting message; its copy in Drafts goes to Trash. Returns a note for the owner, or ''."""
+    def discard(self, item_id: str) -> str | None:
+        """Drop a waiting message; its copy in Drafts goes to Trash. Returns a note for the owner (maybe ''), or None when
+        it was no longer waiting."""
         q = self.outbox.claim(item_id)
-        if q is None or q.draft is None:
+        if q is None:
+            return None
+        if q.draft is None:
             return ""
         try:
             with self.imap() as c:
