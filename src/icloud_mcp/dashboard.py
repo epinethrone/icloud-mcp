@@ -1174,16 +1174,16 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
             note = await asyncio.to_thread(src.release, q, seen)
         except Exception as e:  # noqa: BLE001  -- release() puts the item back unless it may have gone out or its draft was dealt with; the owner can retry or discard
             log.warning("Release of %s %s failed: %s", src.kind, q.id, e)
-            if getattr(e, "left_queue", False) or isinstance(e, (SendUnknown, DraftGone)):   # approved, and no longer waiting
-                decided(src, q, "approved")
             unknown = isinstance(e, SendUnknown)
             audit.record("approval.failed", **who, ok=False, kind=src.kind,
                          summary=("Got no clear answer while sending" if unknown else "Could not send") + f" {v['badge'].lower()} “{v['title']}”")
+            if getattr(e, "left_queue", False) or isinstance(e, (SendUnknown, DraftGone)):   # approved, and no longer waiting
+                decided(src, q, "approved")
             lead = {SendUnknown: "", DraftGone: "Not sent: "}.get(type(e), "Not sent (still waiting): ")
             return await failed(lead + for_owner(str(e)), 502)
-        decided(src, q, "approved")
         audit.record("approval.sent", **who, summary=f"Approved {v['badge'].lower()} “{v['title']}”", kind=src.kind,
                      recipients=[val for k, val in v["rows"] if k in ("To", "Guests", "Will be delivered to")])
+        decided(src, q, "approved")
         return done(note)
 
     # -- activity ------------------------------------------------------------------------------------------------------
