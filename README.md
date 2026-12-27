@@ -298,6 +298,8 @@ In a new chat, ask *"Check my iCloud connection."* Your AI runs `icloud_check_he
 
 With the default `SEND_REQUIRES_APPROVAL=true`, `mail_send_message`, `mail_reply_to_message` and `mail_forward_message` return `queued_for_owner_approval` and nothing leaves. Open `https://<your-host>/dashboard/approvals` (bookmark it, and only sign in there, never on a link an agent gives you), review the exact recipients and text, then approve or discard. Queued messages expire after `OUTBOX_TTL_SECONDS` (24 hours by default) and are released at most once. If the mail server gives no clear answer during a send, nobody can tell whether the message went out: it is not offered for approval again, a copy goes to Drafts, and the page tells you for three days to check with the recipient. The older `https://<your-host>/outbox` address redirects to that page while the dashboard is on; with `DASHBOARD=false` it stays a page of its own and asks for the owner password on every visit.
 
+Clients that support the [MCP events extension](https://github.com/modelcontextprotocol/experimental-ext-triggers-events) (beta) can poll for `approval.decided`: which queued request (its `outbox_id`) you approved or discarded, without text, subject or address. Approved does not mean delivered, and a request that expires unanswered is not reported. Any connected app can poll it.
+
 ### The dashboard
 
 `https://<your-host>/dashboard` is where you look after the server: what is waiting for your approval, what agents changed, which apps are connected, and whether mail, calendar and contacts answer. It works on a phone (tab bar) and on a computer (sidebar), in light and dark mode.
@@ -643,7 +645,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `SENDER_ADDRESSES` | (none) | More addresses you send from (iCloud aliases or your custom domains), comma-separated. A reply comes from the one your mail server delivered the message to (To and Cc decide only when the server does not say), everything else from `ICLOUD_EMAIL_ADDRESS` unless you ask your agent for another one of these; any other From address is refused. They count as `OWNER_ADDRESSES` too |
 | `OWNER_ADDRESSES` | (none) | More addresses that are yours (aliases), so invitations to them count as yours and a reply to all leaves them out |
 | `AGENT_NOTES_FILE` | (none) | Your own rules for agents, added to the instructions and served as `icloud://agent-notes` (see `docs/agent-notes.example.md`) |
-| `DATA_DIR` | `./data` (`/data` in Docker, `~/.icloud-mcp` with `--local`) | OAuth state and the outbox |
+| `DATA_DIR` | `./data` (`/data` in Docker, `~/.icloud-mcp` with `--local`) | OAuth state, the outbox and the last approval events |
 | `ADMIN_PORT` | off | Loopback-only admin API for the menu bar app (its token is `admin-token` in `DATA_DIR`) |
 | `CLIENT_IP_HEADER` | auto | Which header names the caller, for the sign-in lockout: `x-forwarded-for`, `cf-connecting-ip` or `none`. `auto` takes the first of these that is present: right for Cloudflare Tunnel and for one reverse proxy that sets `X-Forwarded-For`. The last address in `X-Forwarded-For` counts, because a caller can write the ones before it; with two proxies of your own in a row set `x-forwarded-for:2`, and with Cloudflare in front of another proxy `cf-connecting-ip`. If your proxy does not see the callers' addresses, all callers share one count |
 | `DASHBOARD` | true | The owner's dashboard at `/dashboard` (hosted mode only) |

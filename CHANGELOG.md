@@ -66,6 +66,7 @@ Update the Mac helper before the server whenever its version changes.
   `APPROVAL_LOCKED=true` refuses to start unless mail approval is on and the dashboard cannot turn it off.
 - **python-multipart 0.0.37 in the Docker image, for CVE-2026-149228**, about form bodies that take very long to parse. It is fixed
   in 0.0.35, which is now the oldest version pip and uvx install with this server.
+- **A client can hear that you approved or discarded a request.** With the MCP events extension (beta), a client polls for `approval.decided` and gets the `outbox_id`, the kind and the decision, so an agent learns your decision without asking you. Approved does not mean delivered, and a request that expires is not reported. An event never holds a text, subject, name or address. There is nothing to set up, and nothing changes for clients without events.
 
 ## 0.14.1
 
