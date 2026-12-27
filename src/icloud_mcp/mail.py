@@ -291,7 +291,7 @@ def _safe_content(part: email.message.Message) -> str:
         payload = part.get_payload(decode=True) or b""
         try:
             return payload.decode(part.get_content_charset() or "utf-8", errors="replace")
-        except LookupError:
+        except (LookupError, ValueError):            # ValueError: a codec that cannot replace, such as idna
             return payload.decode("utf-8", errors="replace")
 
 
@@ -306,7 +306,10 @@ def html_to_text(html: str) -> str:
     h.ignore_images = True
     h.body_width = 0
     h.ignore_emphasis = False
-    return h.handle(html).strip()
+    try:
+        return h.handle(html).strip()
+    except Exception:  # noqa: BLE001 - html2text stops on some markup, such as <ol start>. The bare words, so the message can still be read
+        return html_lib.unescape(re.sub(r"<[^<>]*>", " ", html)).strip()
 
 
 def _html_head(html: str, chars: int | None) -> str:
@@ -360,6 +363,12 @@ def unshown_text_parts(msg: EmailMessage) -> list[email.message.Message]:
     known = {id(p) for p in iter_attachment_parts(msg)}
     known |= {id(p) for kind in ("plain", "html") if (p := msg.get_body(preferencelist=(kind,))) is not None}
     return [p for p in _iter_leaf_parts(msg) if id(p) not in known]
+
+
+def has_html(msg: EmailMessage) -> bool:
+    """Whether a message carries HTML to read, wherever it stands in it. An HTML file that is attached does not count."""
+    return (msg.get_body(preferencelist=("html",)) is not None
+            or any(p.get_content_type() == "text/html" for p in unshown_text_parts(msg)))
 
 
 def attachment_bytes(part: email.message.Message) -> bytes:
@@ -622,9 +631,12 @@ def build_forward(
     include_attachments: bool = True,
     attachments: list[dict[str, Any]] | None = None,
     max_attachment_bytes: int = 5 * 1024 * 1024,
+    plain_text_only: bool = False,
 ) -> EmailMessage:
     orig_text, orig_html = extract_bodies(original)
     orig_text = orig_text or ""
+    if plain_text_only:
+        orig_html = None
 
     def line(label: str, name: str) -> str | None:
         v = _hdr(original, name)
@@ -1871,8 +1883,14 @@ class MailService:
         return out
 
     # -- sending -----------------------------------------------------------------
+    def _refuse_html(self, msg: EmailMessage) -> None:
+        if self.s.plain_text_only and has_html(msg):
+            raise MailError("This server sends plain text only (MAIL_PLAIN_TEXT_ONLY) and this message has an HTML version. Leave the HTML "
+                            "out and give the text; a draft with HTML in it can only be sent by the owner, in Mail.")
+
     def _check_recipients(self, msg: EmailMessage) -> list[str]:
         self._envelope_sender(msg)                  # refuses a From address the owner does not send from
+        self._refuse_html(msg)                      # here because every message passes here, when queued and again when sent
         addrs = [a for _, a in parse_addrs([str(v) for h in ("To", "Cc", "Bcc") for v in msg.get_all(h, [])])]
         addrs = list(dict.fromkeys(a for a in addrs))
         if not addrs:
@@ -2272,6 +2290,7 @@ class MailService:
         raw = msg.as_bytes(policy=policy.SMTP)
         base = self._summary_of(msg)
         if draft:
+            self._refuse_html(msg)
             drafts = self.resolve_folder(c, "drafts")
             c.append(drafts, raw, flags=[DRAFT, SEEN], msg_time=datetime.now(timezone.utc))
             return {"status": "draft_saved", "folder": drafts, **base}
@@ -2538,7 +2557,7 @@ class MailService:
             msg = build_forward(
                 original, sender=self._chosen_sender(from_address) or self.sender, to=to_p, note=note, note_html=note_html, cc=parse_recipients(cc, "cc"), bcc=parse_recipients(bcc, "bcc"),
                 signature=self.s.signature, include_attachments=include_attachments, attachments=attachments,
-                max_attachment_bytes=self.s.max_attachment_bytes,
+                max_attachment_bytes=self.s.max_attachment_bytes, plain_text_only=self.s.plain_text_only,
             )
             return _with_layout(self._deliver(c, msg, draft=draft, followup={"folder": folder, "uid": uid, "flag": "$Forwarded",
                                                                            "uidvalidity": uv}, selected=(folder, uv)), note)
@@ -2752,7 +2771,7 @@ class MailService:
             bcc_p = parse_recipients(bcc, "bcc") if bcc is not None else keep("Bcc")
             old_text, old_html = extract_bodies(old)
             if body is None and body_html is None:
-                text, htm, signature = old_text or (html_to_text(old_html) if old_html else ""), old_html, ""
+                text, htm, signature = old_text or (html_to_text(old_html) if old_html else ""), None if self.s.plain_text_only else old_html, ""
             else:
                 text, htm, signature = (body if body is not None else ""), body_html, self.s.signature
             if attachments is None:
@@ -2768,6 +2787,7 @@ class MailService:
                 in_reply_to=str(old["In-Reply-To"]) if old["In-Reply-To"] else None,
                 references=str(old["References"]) if old["References"] else None,
             )
+            self._refuse_html(new)
             waiting = next((q for q in self.outbox.unsettled() if (d := self._draft_of(q))
                             and (d["folder"], d.get("uidvalidity"), d["uid"]) == (folder, uv, uid)), None)
             if waiting is not None and self.outbox.is_sending(waiting.id):

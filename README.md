@@ -627,6 +627,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `SEND_ALLOWLIST` | empty | Only these addresses or domains may receive mail (`@example.org,friend@example.com`) |
 | `MAX_RECIPIENTS` | 25 | Per message |
 | `ALLOW_PERMANENT_DELETE` | false | Allow deleting mail from Trash |
+| `MAIL_PLAIN_TEXT_ONLY` | false | Outgoing mail and drafts carry no HTML version, so there is only one text to approve; an HTML message is forwarded as text |
 | `SAVE_SENT_COPY` | true | Copy sent mail to Sent (iCloud doesn't do it itself) |
 | `MAX_BODY_CHARS`, `MAX_ATTACHMENT_BYTES` | 30000, 5 MiB | Result size caps |
 | `MCP_PUBLIC_URL`, `MCP_OWNER_PASSWORD` | required when hosted | Public https address; owner password (12+ characters) |
