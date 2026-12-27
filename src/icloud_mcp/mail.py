@@ -350,10 +350,16 @@ def iter_attachment_parts(msg: EmailMessage) -> list[email.message.Message]:
         is_body_text = ctype in ("text/plain", "text/html") and disp != "attachment" and not part.get_filename()
         if is_body_text:
             continue
-        if ctype in ("multipart/alternative",):
-            continue
-        out.append(part)
+        out.append(part)                 # also a leaf that calls itself multipart/*: a real container was expanded above
     return out
+
+
+def unshown_text_parts(msg: EmailMessage) -> list[email.message.Message]:
+    """Text parts that are neither the body extract_bodies returns nor an attachment, such as a second inline text part. They
+    are sent like everything else, so an approval page has to name them."""
+    known = {id(p) for p in iter_attachment_parts(msg)}
+    known |= {id(p) for kind in ("plain", "html") if (p := msg.get_body(preferencelist=(kind,))) is not None}
+    return [p for p in _iter_leaf_parts(msg) if id(p) not in known]
 
 
 def attachment_bytes(part: email.message.Message) -> bytes:
@@ -416,6 +422,13 @@ def _add_html_alt(msg: EmailMessage, html: str) -> None:
     msg.add_alternative(html, subtype="html", cte="quoted-printable")
 
 
+_FILE_TYPE = re.compile(r"(?!multipart/|message/)[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*")
+
+
+# What a file's type may say about how to read it. Nothing else is passed on: the approval page shows the type alone.
+_FILE_PARAMETER = re.compile(r";\s*(charset|method)\s*=\s*\"?([a-z0-9][a-z0-9_.:+-]{0,39})\"?\s*(?=;|$)", re.I)
+
+
 def _attach(msg: EmailMessage, att: dict[str, Any], max_bytes: int) -> None:
     filename = att.get("filename") or "attachment"
     encoded = att.get("content_base64")
@@ -429,9 +442,14 @@ def _attach(msg: EmailMessage, att: dict[str, Any], max_bytes: int) -> None:
         raise MailError(f"Attachment '{filename}': invalid base64 ({e}). Pass the file's bytes base64-encoded.") from e
     if len(data) > max_bytes:
         raise MailError(f"Attachment '{filename}' is {len(data)} bytes; the limit is {max_bytes} (MAX_ATTACHMENT_BYTES). Send a smaller file.")
-    ctype = att.get("content_type") or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    declared = str(att.get("content_type") or mimetypes.guess_type(filename)[0] or "")
+    ctype, params = declared.partition(";")[0].strip().lower(), {k.lower(): v for k, v in _FILE_PARAMETER.findall(declared)}
+    # The caller names the type, but a file is never a container: labelled multipart/* or message/* it would be read as message
+    # structure, by the approval page and by the recipient's mail app, instead of as the attachment it is.
+    if not _FILE_TYPE.fullmatch(ctype):
+        ctype, params = "application/octet-stream", {}
     maintype, _, subtype = ctype.partition("/")
-    msg.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=filename)
+    msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename, params=params)
 
 
 def _sig_text(signature: str) -> str:
@@ -640,6 +658,8 @@ def build_forward(
             ctype = part.get_content_type()
             maintype, _, subtype = ctype.partition("/")
             name = part.get_filename() or ("forwarded.eml" if ctype == "message/rfc822" else "attachment")
+            if maintype == "multipart":       # a leaf without the structure it claims: a file, as in _attach
+                maintype, subtype = "application", "octet-stream"
             try:
                 msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
             except Exception:  # some types (message/*) can't be attached from bytes
@@ -2314,6 +2334,9 @@ class MailService:
         msg = email.message_from_bytes(q.raw, policy=policy.default)
         text, htm = extract_bodies(msg)
         body = text if text is not None else (html_to_text(htm) if htm else "")
+        others = unshown_text_parts(msg)
+        for p in others:
+            body += f"\n\nANOTHER TEXT PART ({p.get_content_type()}), sent with this email\n{_safe_content(p) or ''}"
         return {
             "draft": q.draft, "sent_similar": self.sent_similar(q.id), "id": q.id, "created_at": q.created_at, "expires_at": q.expires_at,
             "from": str(msg["From"]), "to": str(msg["To"] or ""), "cc": str(msg["Cc"] or ""), "bcc": str(msg["Bcc"] or ""),
@@ -2321,7 +2344,10 @@ class MailService:
             # The HTML alternative travels with the plain text and is what most mail apps show, so the approval
             # pages must be able to show it too: the source exactly as stored, and its visible text.
             "body_html": htm or "", "body_html_text": html_to_text(htm) if htm else "",
-            "attachments": list_attachments(msg), "is_reply": bool(msg["In-Reply-To"]),
+            "attachments": list_attachments(msg) + [
+                {"filename": "another text part", "content_type": p.get_content_type(), "size": declared_size(p)}
+                for p in others],
+            "is_reply": bool(msg["In-Reply-To"]),
             **(context if context is not None else self._approval_context(q)),
         }
 

@@ -43,7 +43,8 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import passkeys as P
-from .approvals import approval_warnings, flagged, mail_parts_text, sent_line, uncertain_notes
+from .approvals import (HIDDEN_CHARACTERS_WARNING, approval_warnings, as_shown, flagged, mail_parts_text, sent_line,
+                        uncertain_notes)
 from .auth import client_source
 from .audit import AuditLog
 from .config import Settings, owner_password_problem
@@ -168,6 +169,13 @@ class ApprovalSource:
         """{'title', 'badge', 'rows': [(label, value)], 'text', 'notes': [str], 'warnings': [str], 'needs_override': bool}"""
         raise NotImplementedError
 
+    def view(self, q: Any, context: Any = None) -> dict[str, Any]:
+        """describe() as the pages show it, with characters nobody can see written out."""
+        v = as_shown(self.describe(q, context))
+        if v.get("hidden_characters"):
+            v["warnings"], v["needs_override"] = [*v["warnings"], HIDDEN_CHARACTERS_WARNING], True
+        return v
+
     def uncertain(self) -> list[str]:
         """What the owner should know about sends that were interrupted."""
         return []
@@ -216,7 +224,7 @@ class MailApprovals(ApprovalSource):
         return self.mail.approval_contexts(items, prune=prune) if items else {}
 
     def describe(self, q, context=None):
-        d = self.mail.describe_queued(q, context)
+        d = as_shown(self.mail.describe_queued(q, context))
         body = mail_parts_text(d)
         rows = [("From", d["from"]), ("To", d["to"]), ("Cc", d["cc"]), ("Bcc", d["bcc"]),
                 ("Will be delivered to", ", ".join(d["envelope_recipients"]))]
@@ -233,7 +241,8 @@ class MailApprovals(ApprovalSource):
             notes.append("In reply to: " + ("(the original message could not be read)" if orig.get("unavailable")
                                             else f"{orig.get('subject') or '(no subject)'} from {frm or '?'}"))
         if d["attachments"]:
-            notes.append("Attachments: " + ", ".join(f"{a.get('filename')} ({a.get('size')} bytes)" for a in d["attachments"]))
+            notes.append("Attachments: " + ", ".join(
+                f"{a.get('filename')} ({a.get('content_type')}, {a.get('size')} bytes)" for a in d["attachments"]))
         return {"title": d["subject"] or "(no subject)", "badge": "Email reply" if d.get("original") else "Email",
                 "rows": [(k, v) for k, v in rows if v], "text": body, "notes": notes, "warnings": warnings,
                 "needs_override": bool(flagged(d))}
@@ -914,7 +923,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         for src in d.sources.values():
             shown = [q for s2, q in queued[:5] if s2 is src]
             ctx = await asyncio.to_thread(src.contexts, shown, False) if shown else {}
-            waiting += [(src, q, await asyncio.to_thread(src.describe, q, ctx.get(q.id))) for q in shown]
+            waiting += [(src, q, await asyncio.to_thread(src.view, q, ctx.get(q.id))) for q in shown]
         waiting.sort(key=lambda w: w[1].expires_at)
         try:
             version = importlib.metadata.version("icloud-mcp-server")
@@ -1043,7 +1052,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         for src in d.sources.values():
             items = src.pending()
             ctx = src.contexts(items)
-            waiting += [(src, q, {"seen": src.version(q), **src.describe(q, ctx.get(q.id))}) for q in items]     # the version first: a warning that comes in between is not on the page
+            waiting += [(src, q, {"seen": src.version(q), **src.view(q, ctx.get(q.id))}) for q in items]     # the version first: a warning that comes in between is not on the page
         waiting.sort(key=lambda w: w[1].expires_at)
         total = len(waiting)
         recent_n = sum(time.time() - q.created_at < 3600 for _, q, _ in waiting)
@@ -1138,7 +1147,7 @@ def register_dashboard(mcp: Any, provider: Any, s: Settings, audit: AuditLog, so
         if q is None or action not in ("approve", "discard") or not hmac.compare_digest(seen.partition("+")[0].encode(), q.sha256.encode()):
             return await failed("That item is no longer waiting or has changed. Nothing was done.", 409, 409)
         ctx = await asyncio.to_thread(src.contexts, [q], False)
-        v = await asyncio.to_thread(src.describe, q, ctx.get(q.id))
+        v = await asyncio.to_thread(src.view, q, ctx.get(q.id))
         who = {"actor": "owner", "via": rec.get("via", "")}
         if action == "discard":
             extra = await asyncio.to_thread(src.discard, q)

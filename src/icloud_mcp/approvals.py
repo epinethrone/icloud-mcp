@@ -27,6 +27,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from .auth import OwnerOAuthProvider, client_source
 from .config import Settings
 from .mail import SIMILAR_SENT, DraftGone, MailService, SendUnknown
+from .safety import reveal
 
 log = logging.getLogger(__name__)
 
@@ -81,9 +82,21 @@ HTML_PART_WARNING = ("This email also has an HTML part, and most mail apps show 
                      "Read both parts shown for this email before approving: they can say different things.")
 
 
+HIDDEN_CHARACTERS_WARNING = ("This contains characters nobody can see, which can carry hidden text to whoever receives it. "
+                             "They are written out below as \u27e8U+...\u27e9.")
+
+
+def as_shown(d: dict[str, Any]) -> dict[str, Any]:
+    """A description as the owner has to see it: unseen characters written out, and hidden_characters set when what would be
+    sent has any (the message it answers was written by someone else and has warnings of its own)."""
+    out = reveal(d)
+    return {**out, "hidden_characters": True} if any(out[k] != d[k] for k in d if k != "original") else out
+
+
 def approval_warnings(d: dict[str, Any]) -> list[str]:
     """Everything about a queued email that needs a deliberate yes: warnings the original carried, recipients an
-    agent added, an HTML part the plain text alone would not reveal, and a similar message the owner sent since."""
+    agent added, an HTML part the plain text alone would not reveal, a similar message the owner sent since, and characters
+    that cannot be seen."""
     found = list((d.get("original") or {}).get("safety_warnings") or [])
     if d.get("sent_similar"):
         found.append(SIMILAR_SENT)
@@ -91,6 +104,8 @@ def approval_warnings(d: dict[str, Any]) -> list[str]:
         found.append("A recipient's address was added to a contact by an agent, not by you.")
     if d.get("body_html"):
         found.append(HTML_PART_WARNING)
+    if d.get("hidden_characters"):
+        found.append(HIDDEN_CHARACTERS_WARNING)
     return found
 
 
@@ -212,13 +227,15 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
         for kind, q in items:
             mins = max(1, int((q.expires_at - time.time()) / 60))
             if kind == "imessage":
-                d = imessage.describe_queued(q)
+                d = as_shown(imessage.describe_queued(q))
                 group = '<p class="warn">A group conversation: everyone in it receives this.</p>' if d["group"] else ""
+                if d.get("hidden_characters"):
+                    group += f'<p class="warn">{HIDDEN_CHARACTERS_WARNING}</p>'
                 parts.append(f"""<div class="card"><h2>iMessage to {html.escape(d['to'] or d['chat_id'] or '')}</h2><table>
 {_row('Conversation', d['chat_id'] or '')}</table>{group}
-<pre>{html.escape(d['text'])}</pre><p class="muted">Sent from your Mac once you approve. Expires in about {mins} min. Approve only if you asked your agent to send this.</p>{_buttons(kind, q, exp, "Approve and send")}</div>""")
+<pre>{html.escape(d['text'])}</pre><p class="muted">Sent from your Mac once you approve. Expires in about {mins} min. Approve only if you asked your agent to send this.</p>{_buttons(kind, q, exp, "Approve and send", override=bool(d.get("hidden_characters")))}</div>""")
                 continue
-            d = mail.describe_queued(q, contexts.get(q.id))
+            d = as_shown(mail.describe_queued(q, contexts.get(q.id)))
             atts = "".join(f"<li>{html.escape(str(a.get('filename')))} ({html.escape(str(a.get('content_type')))}, {a.get('size')} bytes)</li>"
                            for a in d["attachments"]) or ""
             if d.get("body_html"):
@@ -301,8 +318,8 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
             if audit is not None:
                 audit.record("approval.discarded", actor="owner", via="password (/outbox)", summary=f"Discarded a queued {kind} message", kind=kind)
             return await asyncio.to_thread(_queue_page, '<p class="ok-note">Discarded.</p>')
-        if kind == "mail" and str(form.get("override", "")) != "1":
-            d = await asyncio.to_thread(mail.describe_queued, q)          # the page's own source: the memo, else a fresh read
+        if str(form.get("override", "")) != "1":
+            d = as_shown(await asyncio.to_thread((mail if kind == "mail" else imessage).describe_queued, q))   # the page's own source: the memo, else a fresh read
             if _flagged(d):
                 log.info("Approval of %s refused without the override: it carries approval warnings", q.id)
                 return await asyncio.to_thread(_queue_page, '<p class="err">Not sent: this message carries a warning above. '

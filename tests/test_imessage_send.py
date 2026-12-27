@@ -203,3 +203,18 @@ def test_the_target_gets_the_same_participants_as_the_chat_list(s, tmp_path):
         t = m._target(c["chat_id"], None)
         assert (t["chat_id"], t["name"], t["group"], t["participants"]) == (c["chat_id"], c["name"], c.get("group", False),
                                                                            sorted(c["participants"]))
+
+
+async def test_the_outbox_page_asks_again_for_hidden_characters_in_an_imessage(s):
+    mcp, provider = create_server(dataclasses.replace(s, dashboard=False))
+    sent = []
+    mcp._icloud_bridge.call = lambda op, a=None: read_one(CHATS, a) if op == "imessage_read" else (sent.append((op, a)) or {"status": "sent"})
+    await mcp.call_tool("imessage_send_message", {"text": "Yes" + chr(0xE0041), "handle": "anna@example.org"})
+    app = mcp.streamable_http_app(host="0.0.0.0")
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://mcp.example.com") as c:
+            page = (await c.post("/outbox", data={"password": "x" * 16})).text
+            form = dict(re.findall(r'name="(id|kind|action|exp|tok)" value="([^"]+)"', page[:page.index("Approve and send")]))
+            assert 'name="override"' in page and "Not sent" in (await c.post("/outbox/act", data=form)).text and not sent
+            await c.post("/outbox/act", data={**form, "override": "1"})
+    assert len(sent) == 1
