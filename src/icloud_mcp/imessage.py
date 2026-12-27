@@ -26,6 +26,10 @@ class IMessageError(Exception):
     pass
 
 
+class StillQueued(IMessageError):
+    """An approved message the Mac never got: it is back in the queue."""
+
+
 def _norm(s: str) -> str:
     s = unicodedata.normalize("NFKD", s or "").casefold()
     return "".join(ch for ch in s if not unicodedata.combining(ch))
@@ -330,12 +334,21 @@ class IMessageService:
     def release(self, outbox: Any, item_id: str) -> dict[str, Any]:
         """Send a queued iMessage. Called only from the owner's approval pages, never from a tool. Both lists are
         checked again, as they are now. Put back in the queue only when the Mac never got it (offline); a send the Mac tried is
-        never repeated from here, since that could deliver it twice."""
-        import json
-        from .bridge import BridgeError
+        never repeated from here, since that could deliver it twice. An error after which it is no longer queued has left_queue."""
         q = outbox.claim(item_id)
         if q is None:
             raise IMessageError("That message is no longer waiting (already released, discarded or expired).")
+        try:
+            return self._release(outbox, q)
+        except StillQueued:
+            raise
+        except Exception as e:
+            e.left_queue = True
+            raise
+
+    def _release(self, outbox: Any, q: Any) -> dict[str, Any]:
+        import json
+        from .bridge import BridgeError
         d = json.loads(q.raw.decode())
         # Who is in the conversation NOW (someone may have been added to a group since it was queued), against the lists as
         # they are now. Anything no longer allowed, or a chat that is gone ('no conversation' from the Mac), is dropped, not put back.
@@ -353,7 +366,7 @@ class IMessageService:
             never_reached = ("did not pick up", "has not connected", "last seen", "or newer: update the helper")
             if any(x in str(e) for x in never_reached):
                 outbox.restore(q)                                    # the Mac never had it: safe to keep for a retry
-                raise IMessageError(f"Not sent, still queued: {e}") from e
+                raise StillQueued(f"Not sent, still queued: {e}") from e
             raise
         return {**got, "to": describe_label(d)}
 
