@@ -643,7 +643,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `SENDER_ADDRESSES` | (none) | More addresses you send from (iCloud aliases or your custom domains), comma-separated. A reply comes from the one your mail server delivered the message to (To and Cc decide only when the server does not say), everything else from `ICLOUD_EMAIL_ADDRESS` unless you ask your agent for another one of these; any other From address is refused. They count as `OWNER_ADDRESSES` too |
 | `OWNER_ADDRESSES` | (none) | More addresses that are yours (aliases), so invitations to them count as yours and a reply to all leaves them out |
 | `AGENT_NOTES_FILE` | (none) | Your own rules for agents, added to the instructions and served as `icloud://agent-notes` (see `docs/agent-notes.example.md`) |
-| `DATA_DIR` | `./data` (`/data` in Docker) | OAuth state and the outbox |
+| `DATA_DIR` | `./data` (`/data` in Docker, `~/.icloud-mcp` with `--local`) | OAuth state and the outbox |
 | `ADMIN_PORT` | off | Loopback-only admin API for the menu bar app (its token is `admin-token` in `DATA_DIR`) |
 | `DASHBOARD` | true | The owner's dashboard at `/dashboard` (hosted mode only) |
 | `OWNER_PASSWORD_LOGIN` | true | `false` = the dashboard signs in with a passkey only, once one exists |
