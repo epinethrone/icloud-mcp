@@ -10,6 +10,7 @@ Two layers:
 from __future__ import annotations
 
 import base64
+import binascii
 import contextlib
 import email
 import errno
@@ -19,6 +20,7 @@ import imaplib
 import json
 import logging
 import mimetypes
+import quopri
 import re
 import smtplib
 import ssl
@@ -362,12 +364,74 @@ def unshown_text_parts(msg: EmailMessage) -> list[email.message.Message]:
     return [p for p in _iter_leaf_parts(msg) if id(p) not in known]
 
 
+# Rendering a parsed attached mail back to bytes as it arrived: refold_source="none" keeps its header folding and
+# encoded-words instead of refolding and re-encoding them, which would break DKIM/ARC signatures over those headers.
+# The parser has already normalised the spacing after each header colon, so that much cannot be recovered here;
+# add_file below never re-renders the mail it attaches, so the bytes it is given go out unchanged.
+_AS_RECEIVED = policy.SMTP.clone(refold_source="none")
+
+# How deep a message may nest (multipart in multipart, an attached mail in an attached mail) before it is refused.
+# Rendering and re-reading recurse per level, so unbounded nesting ends in RecursionError; real forwarded mail
+# nests a handful of levels.
+MAX_MESSAGE_NESTING = 20
+
+
+def _nesting_depth(msg: email.message.Message) -> int:
+    """The deepest container nesting in a parsed message, counted without recursing."""
+    deepest, stack = 0, [(msg, 1)]
+    while stack:
+        part, depth = stack.pop()
+        deepest = max(deepest, depth)
+        if isinstance(part.get_payload(), list):
+            stack.extend((child, depth + 1) for child in part.get_payload())
+    return deepest
+
+
+def _check_nesting(depth: int, filename: str) -> None:
+    if depth > MAX_MESSAGE_NESTING:
+        raise MailError(f"Attachment '{filename}' nests messages more than {MAX_MESSAGE_NESTING} levels deep, so it cannot be "
+                        "sent as an attached message. Forward without attachments, or attach it as a file instead.")
+
+
+class _RawMessagePart(EmailMessage):
+    """A message/rfc822 part that keeps the attached mail as its original bytes, so it goes out exactly as it
+    arrived: parsing and re-rendering it would refold its headers and re-encode its encoded-words, breaking
+    DKIM/ARC signatures over them. The generator calls a part's own _write_headers when it defines one and then
+    appends the rendered body, which is empty here (the payload is an empty string), so the hook writes the part
+    headers, the blank line and the original bytes."""
+
+    def __init__(self, raw: bytes, filename: str) -> None:
+        super().__init__()
+        self._raw_message = raw
+        self["Content-Type"] = "message/rfc822"
+        self["Content-Transfer-Encoding"] = "8bit" if any(b > 127 for b in raw) else "7bit"
+        self.add_header("Content-Disposition", "attachment", filename=_CONTROL.sub("", filename) or "forwarded.eml")
+        self.set_payload("")
+
+    def _write_headers(self, generator: Any) -> None:
+        head = "".join(generator.policy.fold(name, value) for name, value in self.raw_items()) + generator.policy.linesep
+        generator.write(head + self._raw_message.decode("ascii", "surrogateescape"))
+
+
 def attachment_bytes(part: email.message.Message) -> bytes:
     if part.get_content_type() == "message/rfc822":
+        if isinstance(getattr(part, "_raw_message", None), bytes):   # attached by add_file, not yet written out
+            return part._raw_message
         inner = part.get_payload()
-        if inner:
-            return inner[0].as_bytes()
-        return b""
+        if isinstance(inner, list) and inner and isinstance(inner[0], email.message.Message):
+            _check_nesting(_nesting_depth(inner[0]), part.get_filename() or "forwarded.eml")
+            body = inner[0].as_bytes(policy=_AS_RECEIVED)
+        else:
+            body = inner.encode("utf-8", "surrogateescape") if isinstance(inner, str) else b""
+        cte = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
+        try:                 # another program may have encoded it, which RFC 2046 forbids for message/*: its bytes as meant
+            if cte == "base64":
+                return base64.b64decode(body, validate=False)
+            if cte == "quoted-printable":
+                return quopri.decodestring(body)
+        except (ValueError, binascii.Error):
+            return body
+        return body
     return part.get_payload(decode=True) or b""
 
 
@@ -450,6 +514,29 @@ def _attach(msg: EmailMessage, att: dict[str, Any], max_bytes: int) -> None:
         ctype, params = "application/octet-stream", {}
     maintype, _, subtype = ctype.partition("/")
     msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename, params=params)
+
+
+def add_file(msg: EmailMessage, data: bytes, ctype: str, filename: str) -> None:
+    """Attach a file's bytes as `ctype`. A message/rfc822 file (an .eml) is attached as the mail it is: RFC 2046 does not allow
+    base64 for message/*, and add_attachment would write it so, which no reader can take apart again. It goes out as its
+    original bytes, headers untouched, so signatures over them still verify. Any other message/* type, and a
+    multipart/* leaf without the structure it claims, goes out as application/octet-stream: a file is never a
+    container. A mail nested too deeply is refused with MailError instead of recursing without bound when it is
+    written out or read back."""
+    maintype, _, subtype = ctype.lower().partition("/")
+    if maintype in ("message", "multipart"):
+        if maintype == "multipart" or subtype != "rfc822":
+            maintype, subtype = "application", "octet-stream"
+        else:
+            try:    # parsed only to bound the nesting; the bytes themselves are attached as they are
+                _check_nesting(_nesting_depth(email.message_from_bytes(data, policy=policy.default)), filename)
+            except RecursionError:
+                _check_nesting(MAX_MESSAGE_NESTING + 1, filename)
+            if msg.get_content_type() != "multipart/mixed":
+                msg.make_mixed()
+            msg.attach(_RawMessagePart(data, filename))
+            return
+    msg.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=filename)
 
 
 def _sig_text(signature: str) -> str:
@@ -661,8 +748,10 @@ def build_forward(
             if maintype == "multipart":       # a leaf without the structure it claims: a file, as in _attach
                 maintype, subtype = "application", "octet-stream"
             try:
-                msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
-            except Exception:  # some types (message/*) can't be attached from bytes
+                add_file(msg, data, ctype, name)
+            except MailError:  # a refusal the caller must hear about, such as a mail nested too deeply
+                raise
+            except Exception:  # a type the library cannot attach from bytes
                 msg.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
     for att in attachments or []:
         _attach(msg, att, max_attachment_bytes)
@@ -2191,13 +2280,10 @@ class MailService:
         if waiting and now - self._looked_at >= max(LOOK_SECONDS, (time.time() - max(waiting)) / 10):
             self.drop_dealt_with()
 
-    def discard(self, item_id: str) -> str | None:
-        """Drop a waiting message; its copy in Drafts goes to Trash. Returns a note for the owner (maybe ''), or None when
-        it was no longer waiting."""
+    def discard(self, item_id: str) -> str:
+        """Drop a waiting message; its copy in Drafts goes to Trash. Returns a note for the owner, or ''."""
         q = self.outbox.claim(item_id)
-        if q is None:
-            return None
-        if q.draft is None:
+        if q is None or q.draft is None:
             return ""
         try:
             with self.imap() as c:

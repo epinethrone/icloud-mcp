@@ -154,6 +154,130 @@ def test_build_message_attachments_unicode_and_bcc():
     assert parsed["Message-ID"].endswith("@icloud.com>")
 
 
+EML = b"To: Support <help@example.org>\r\nSubject: Login codes\r\nX-Unsent: 1\r\n\r\nHi team,\r\nthe code never arrives.\r\n"
+
+
+def test_an_eml_file_attachment_goes_out_as_the_file_it_is():
+    """A file the caller attaches is never sent as message structure, so an .eml goes out as
+    application/octet-stream, byte for byte, and is listed as the attachment it is. A forwarded
+    message/rfc822 part still goes out as the mail it is, in the next test."""
+    m = build_message(sender=ME, to=[("", "a@x.org")], subject="s", text="see attached",
+                      attachments=[{"filename": "Support.eml", "content_type": "message/rfc822",
+                                    "content_base64": base64.b64encode(EML).decode()}])
+    got = next(parse(m.as_bytes(policy=policy.SMTP)).iter_attachments())
+    assert got.get_content_type() == "application/octet-stream" and got.get_filename() == "Support.eml"
+    assert got.get_content() == EML
+    assert [a["filename"] for a in list_attachments(parse(m.as_bytes()))] == ["Support.eml"]
+
+
+def carrying(inner: bytes, filename: str = "Support.eml"):
+    """A received message with `inner` attached as message/rfc822."""
+    return parse(b"From: jane@x.org\r\nTo: me@icloud.com\r\nSubject: Fwd\r\nMIME-Version: 1.0\r\n"
+                 b"Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n"
+                 b"--b\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"" + filename.encode()
+                 + b"\"\r\n\r\n" + inner + b"\r\n--b--\r\n")
+
+
+def test_a_forwarded_eml_goes_out_as_the_mail_it_is():
+    """A forwarded .eml (message/rfc822) is attached unencoded, as RFC 2046 asks, and reads back as the same
+    mail. Before, the part was written base64 and attachment_bytes raised AttributeError on it."""
+    from icloud_mcp.mail import attachment_bytes
+    f = build_forward(carrying(EML), sender=ME, to=[("", "boss@x.org")])
+    part = next(f.iter_attachments())
+    assert part.get_content_type() == "message/rfc822" and part["Content-Transfer-Encoding"] != "base64"
+    assert parse(attachment_bytes(part))["X-Unsent"] == "1"
+    got = next(parse(f.as_bytes(policy=policy.SMTP)).iter_attachments())
+    assert got.get_filename() == "Support.eml"
+    inner = parse(attachment_bytes(got))
+    assert inner["Subject"] == "Login codes" and "the code never arrives." in inner.get_content()
+    assert [a["filename"] for a in list_attachments(parse(f.as_bytes()))] == ["Support.eml"]
+
+
+def test_another_message_type_goes_out_as_a_file():
+    m = build_message(sender=ME, to=[("", "a@x.org")], subject="s", text="x",
+                      attachments=[{"filename": "part.bin", "content_type": "message/partial", "content_base64": base64.b64encode(b"abc").decode()}])
+    part = next(m.iter_attachments())
+    assert part.get_content_type() == "application/octet-stream" and part.get_content() == b"abc"
+
+
+def test_a_base64_eml_from_another_program_reads_as_its_bytes():
+    """Another program may encode an attached mail base64, which RFC 2046 forbids; attachment_bytes gives its real bytes."""
+    from icloud_mcp.mail import attachment_bytes
+    raw = (b"From: a@x.org\r\nTo: me@icloud.com\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n"
+           b"--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b\r\nContent-Type: message/rfc822\r\nContent-Transfer-Encoding: base64\r\n"
+           b"Content-Disposition: attachment; filename=x.eml\r\n\r\n" + base64.b64encode(EML) + b"\r\n--b--\r\n")
+    assert attachment_bytes(next(parse(raw).iter_attachments())) == EML
+
+
+# A signed mail as it arrived: a DKIM-Signature too long for one folded line, an encoded-word subject, odd spacing
+# after a colon, an 8bit body. Parsing and re-rendering it refolds the signature and re-encodes the subject.
+SIGNED_EML = (
+    b"From:   \"Sender, S.\"   <sender@example.org>  (the sender)\r\n"
+    b"To:rcpt@example.net\r\n"
+    b"Subject: =?UTF-8?B?Q2Fmw6kgb3BlbmluZyBob3VycyBmb3IgdGhlIHdob2xlIGZhbWlseSB0aGlzIHdlZWtlbmQ=?=\r\n"
+    b"DKIM-Signature: v=1; a=rsa-sha256; c=simple/simple; d=example.org; s=sel1; t=1764583200; "
+    b"h=from:to:subject:date:mime-version:content-type; bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=; "
+    b"b=XYZabc+/0123XYZabc+/0123XYZabc+/0123XYZabc+/0123==\r\n"
+    b"Date: Mon, 1 Dec 2026 10:00:00 +0100 (CET)\r\n"
+    b"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+    b"Caf\xc3\xa9 body.\r\n"
+)
+
+
+def test_an_attached_eml_keeps_its_original_bytes():
+    """The attached mail goes out byte for byte, so a signature over its headers still verifies."""
+    from email.message import EmailMessage
+
+    from icloud_mcp.mail import add_file, attachment_bytes
+    m = EmailMessage()
+    m["From"], m["To"], m["Subject"] = "me@icloud.com", "boss@x.org", "fwd"
+    m.set_content("see attached")
+    add_file(m, SIGNED_EML, "message/rfc822", "orig.eml")
+    assert attachment_bytes(next(m.iter_attachments())) == SIGNED_EML
+    assert SIGNED_EML in m.as_bytes(policy=policy.SMTP)
+    assert list_attachments(m) == [{"index": 0, "filename": "orig.eml", "content_type": "message/rfc822",
+                                    "size": len(SIGNED_EML), "inline": False, "content_id": None}]
+
+
+def test_a_forwarded_signed_eml_keeps_its_signed_headers():
+    """Forwarding must not refold the DKIM-Signature or re-encode the subject it covers."""
+    from icloud_mcp.mail import attachment_bytes
+    signed_lines = [line for line in SIGNED_EML.split(b"\r\n") if line.startswith((b"DKIM-Signature:", b"Subject:"))]
+    received = next(carrying(SIGNED_EML, "orig.eml").iter_attachments())
+    assert all(line in attachment_bytes(received) for line in signed_lines)
+    f = build_forward(carrying(SIGNED_EML, "orig.eml"), sender=ME, to=[("", "boss@x.org")])
+    assert all(line in f.as_bytes(policy=policy.SMTP) for line in signed_lines)
+
+
+def nested_eml(levels: int) -> bytes:
+    inner = b"From: a@example.org\r\nSubject: level 0\r\n\r\nbody\r\n"
+    for i in range(1, levels + 1):
+        inner = (b"From: a@example.org\r\nSubject: level %d\r\nMIME-Version: 1.0\r\n"
+                 b"Content-Type: multipart/mixed; boundary=\"b%d\"\r\n\r\n--b%d\r\nContent-Type: text/plain\r\n\r\nx\r\n"
+                 b"--b%d\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"n.eml\"\r\n\r\n"
+                 % (i, i, i, i)) + inner + (b"\r\n--b%d--\r\n" % i)
+    return inner
+
+
+def test_a_deeply_nested_eml_is_refused_cleanly():
+    """Nesting without bound recursed until RecursionError when the mail was written out or read back; now it is
+    a MailError the caller can act on. A few levels, as real forwarded mail has, still go through."""
+    from email.message import EmailMessage
+
+    from icloud_mcp.mail import add_file, attachment_bytes
+    deep = carrying(nested_eml(30), "n.eml")
+    with pytest.raises(MailError, match="nests messages"):
+        attachment_bytes(next(deep.iter_attachments()))
+    with pytest.raises(MailError, match="nests messages"):
+        build_forward(deep, sender=ME, to=[("", "boss@x.org")])
+    m = EmailMessage()
+    m.set_content("see attached")
+    with pytest.raises(MailError, match="nests messages"):
+        add_file(m, nested_eml(300), "message/rfc822", "n.eml")
+    add_file(m, nested_eml(3), "message/rfc822", "n.eml")
+    assert next(parse(m.as_bytes(policy=policy.SMTP)).iter_attachments()).get_content_type() == "message/rfc822"
+
+
 def test_html_only_original_is_quoted_as_text():
     o = parse("From: a@x.org\r\nTo: me@icloud.com\r\nSubject: s\r\nMessage-ID: <1@x>\r\nContent-Type: text/html\r\n\r\n<html><body><p>Hello <b>there</b></p></body></html>\r\n")
     r = build_reply(o, sender=ME, body="ok")
