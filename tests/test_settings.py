@@ -238,6 +238,7 @@ def test_every_weakening_change_is_recognised():
         "MAX_BODY_CHARS": [("30000", "60000")],
         "ICLOUD_EMAIL_ADDRESS": [("me@example.org", "you@example.org")],
         "MAX_ATTACHMENT_BYTES": [("5", "20")],
+        "AUDIT_READS": [("false", "true"), ("true", "false")],
     }
     keeps = {
         "IMESSAGE_HIDDEN_CHATS": [("Family", "Family, Bank")],

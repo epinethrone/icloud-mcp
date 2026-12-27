@@ -550,13 +550,13 @@ async def test_a_slow_mailbox_does_not_hold_the_page_up(web, monkeypatch):  # no
 
 # ------------------------------------------------------------------ sent from a mail app that leaves the draft behind
 def sent_from_app(mail, *, folder="Sent Messages", subject="Hello", to="Bob <BOB@example.org>", body="First text",
-                  mid="<0A1B2C3D-4E5F@example.com>", files=()):
+                  mid="<0A1B2C3D-4E5F@example.com>", files=(), data=b"%PDF"):
     """What a mail app files in Sent: its own Message-ID, a name in To, its own line breaks. The draft stays where it is."""
     m = EmailMessage(policy=policy.SMTP)
     m["From"], m["To"], m["Subject"], m["Message-ID"] = "Me <me@icloud.com>", to, subject, mid
     m.set_content(body)
     for name in files:
-        m.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename=name)
+        m.add_attachment(data, maintype="application", subtype="pdf", filename=name)
     return mail.fake.add(folder, m.as_bytes(), (b"\\Seen",))
 
 
@@ -753,7 +753,7 @@ def test_a_saved_draft_sent_from_mail_and_left_behind_is_noticed_too(env, clock)
     svc, svc.fake, sent = env
     svc.s = dataclasses.replace(svc.s, require_approval=True)
     svc.send_draft(svc.fake.add("Drafts", draft_bytes(), (b"\\Draft",)), uidvalidity=7)
-    sent_from_app(svc, subject="Lunch", to="anna@example.org", body="Hi Anna,\n\nFriday?\n\nMe", files=["menu.pdf"])
+    sent_from_app(svc, subject="Lunch", to="anna@example.org", body="Hi Anna,\n\nFriday?\n\nMe", files=["menu.pdf"], data=b"%PDF-1.4 x")
     assert svc.drop_dealt_with() == ["Lunch"] and svc.outbox.pending() == [] and sent == []
 
 
@@ -784,6 +784,19 @@ def test_more_text_on_the_same_line_or_a_missing_file_makes_it_another_message(m
     r = queue(mail, body="Yes", attachments=[{"filename": n, "content_type": "application/pdf", "content_base64": data}
                                              for n in ("menu.pdf", "Plan \u00e9t\u00e9.pdf")])
     sent_from_app(mail, body=body, files=files)
+    assert mail.drop_dealt_with() == (["Hello"] if same else []) and mail.sent_similar(r["outbox_id"]) is not same
+
+
+@pytest.mark.parametrize("name", ["menu.pdf", None], ids=["named", "without a name"])
+@pytest.mark.parametrize("data,same", [(b"%PDF\n1\n", True), (b"%PDF\r\n1\r\n", True), (b"%PDF\n2\n", False)],
+                         ids=["the same file", "its lines end differently", "another file"])
+def test_a_file_counts_by_its_contents_not_only_its_name(mail, clock, name, data, same):
+    m = EmailMessage(policy=policy.SMTP)
+    m["From"], m["To"], m["Subject"], m["Message-ID"] = "Me <me@icloud.com>", "bob@example.org", "Hello", "<1@example.org>"
+    m.set_content("First text")
+    m.add_attachment(b"%PDF\n1\n", maintype="application", subtype="pdf", filename=name)
+    r = mail._queue_checked(m)
+    sent_from_app(mail, files=[name], data=data)
     assert mail.drop_dealt_with() == (["Hello"] if same else []) and mail.sent_similar(r["outbox_id"]) is not same
 
 
