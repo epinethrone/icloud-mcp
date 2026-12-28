@@ -46,6 +46,21 @@ def test_unchanged_is_not_read_again_and_any_change_is_seen_at_once(two):
     assert look(cached) == look(plain) and len(look(cached)) == 2
 
 
+def test_a_range_not_kept_costs_no_extra_question_and_later_changes_are_still_seen(two, monkeypatch):
+    cached, plain, reports, name = two
+    asked = []
+    inner = CalendarService._current_tags
+    monkeypatch.setattr(CalendarService, "_current_tags", lambda self, *a: asked.append(1) or inner(self, *a))
+    march, june = ("2027-03-01", "2027-03-08"), ("2027-06-01", "2027-06-08")
+    events(cached, name, *march)
+    plain.create_event(summary="New", start="2027-06-02T10:00:00", end="2027-06-02T11:00:00", calendar=name)      # another client
+    assert [e[3] for e in events(cached, name, *june)] == ["New"] and not asked   # kept under the tag from before that change
+    plain.create_event(summary="Newer", start="2027-06-03T10:00:00", end="2027-06-03T11:00:00", calendar=name)
+    assert [e[3] for e in events(cached, name, *june)] == ["New", "Newer"] and len(asked) == 1
+    n = len(reports)
+    assert events(cached, name, *june) == events(plain, name, *june) and len(reports) == n and len(asked) == 2
+
+
 def test_random_ranges_match_a_service_without_a_cache(two):
     cached, plain, reports, name = two
     rnd = random.Random(7)

@@ -389,7 +389,18 @@ calendar list with Basic credentials sent up front works on iCloud. The local st
 
 ## Kept calendar events (28 December 2026)
 
-Local stack, both versions run in turn on the same data. **Not measured against iCloud.**
+Against real iCloud (read-only, 5 calendars, `prewarm()`, one read per range, the version with the cache and one without in turn, in
+both orders; every answer was the same):
+
+| scenario | without | with |
+|---|---|---|
+| a range read again (10 reads) | 0.66 to 1.07 s, 5 requests | 0.31 to 0.46 s, 1 |
+| a range not read before (13 reads) | 0.62 to 0.93 s, 5 | 0.64 to 0.88 s, 5 (no gain, no loss) |
+
+An earlier version also asked for the change tag before a range it had not kept. On iCloud that made such a read 0.2 to 0.6 s slower, so
+the question is now only asked when the kept events can answer it.
+
+Local stack, both versions run in turn on the same data:
 
 `dev/bench.py --local --latency-ms 40`, median of 3 runs of 5. The bench does not warm spare connections, so the old reads ran one
 after another:

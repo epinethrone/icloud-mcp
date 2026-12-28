@@ -904,18 +904,27 @@ class _EventCache:
         self.tags: dict[str, str] = {}               # the ctags last read, by path; each was read before any use of it
         self.gen = 0                                 # bumped by our own writes: a read under way then is not kept
 
+    def covers(self, path: str, s_dt: datetime, e_dt: datetime) -> bool:
+        """Whether asking for the current tag is worth it: only then can the kept events answer this range."""
+        with self._lock:
+            hit = self._kept.get(path)
+            return hit is not None and self._usable(hit, hit[0], s_dt, e_dt) is not None
+
     def get(self, path: str, tag: str | None, s_dt: datetime, e_dt: datetime) -> list[str] | None:
         with self._lock:
             hit = self._kept.get(path)
-            if hit is None or not tag or hit[0] != tag or time.monotonic() - hit[4] > self.seconds:
-                return None
-            # The margin: an all-day or floating event has no zone, so near an edge the server may have placed it outside.
-            if hit[1] + _EDGE > s_dt or e_dt > hit[2] - _EDGE:
-                return None
-            # Every object is parsed again on each use: a day out of a kept year is quicker to ask for.
-            if len(hit[3]) > 200 and hit[2] - hit[1] > 4 * (e_dt - s_dt + timedelta(days=3)):
-                return None
-            return hit[3]
+            return None if hit is None else self._usable(hit, tag, s_dt, e_dt)
+
+    def _usable(self, hit: tuple[str, datetime, datetime, list[str], float], tag: str | None, s_dt: datetime, e_dt: datetime) -> list[str] | None:
+        if not tag or hit[0] != tag or time.monotonic() - hit[4] > self.seconds:
+            return None
+        # The margin: an all-day or floating event has no zone, so near an edge the server may have placed it outside.
+        if hit[1] + _EDGE > s_dt or e_dt > hit[2] - _EDGE:
+            return None
+        # Every object is parsed again on each use: a day out of a kept year is quicker to ask for.
+        if len(hit[3]) > 200 and hit[2] - hit[1] > 4 * (e_dt - s_dt + timedelta(days=3)):
+            return None
+        return hit[3]
 
     def put(self, path: str, tag: str | None, s_dt: datetime, e_dt: datetime, objects: list[str], gen: int) -> None:
         size = sum(map(len, objects))
@@ -1707,8 +1716,8 @@ class CalendarService:
         if cache.seconds <= 0 or getattr(principal, "client", None) is None:
             return lambda cal: _search_expanded(cal, s_dt, e_dt, skipped)
         gen = cache.gen
-        kept = any(_path(c.url) in cache._kept for c in cals)
-        # Nothing kept: the tags from the calendar list will do. They are older than the read, which can only cost a download later.
+        kept = any(cache.covers(_path(c.url), s_dt, e_dt) for c in cals)
+        # Nothing kept of this range: the tags last read will do. They are older than the read, which can only cost a download later.
         tags = self._current_tags(principal, cals) if kept else dict(cache.tags)
         day = timedelta(days=1)
         lo = s_dt.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - day
