@@ -204,6 +204,7 @@ class Settings:
     imap_pool_size: int = 3       # IMAP_POOL_SIZE: logged-in IMAP connections kept for reuse (0 = log in for every call)
     imap_idle_seconds: int = 600  # IMAP_IDLE_SECONDS: a pooled connection unused for longer is closed instead of reused
     caldav_pool_size: int = 4     # CALDAV_POOL_SIZE: CalDAV connections kept for reuse (calendars are read in parallel)
+    caldav_cache_seconds: int = 600       # CALDAV_CACHE_SECONDS: keep events read from calendars this long, reused only while the server reports no change (0 = off)
     caldav_keepalive_seconds: int = 600   # CALDAV_KEEPALIVE_SECONDS: keep pooled CalDAV connections warm this long after the last call (0 = off)
     caldav_auth: str = "auto"    # CALDAV_AUTH: 'basic' = Basic up front (https or loopback only); 'auto' = so for iCloud and loopback
     enable_maps: bool = False     # ENABLE_MAPS: Apple Maps travel times and place search via the Mac helper (needs BRIDGE_TOKEN)
@@ -335,6 +336,7 @@ class Settings:
             imap_pool_size=max(0, min(_int("IMAP_POOL_SIZE", 3), 8)),
             imap_idle_seconds=max(30, _int("IMAP_IDLE_SECONDS", 600)),
             caldav_pool_size=max(1, min(_int("CALDAV_POOL_SIZE", 4), 8)),
+            caldav_cache_seconds=max(0, min(_int("CALDAV_CACHE_SECONDS", 600), 3600)),
             caldav_keepalive_seconds=max(0, _int("CALDAV_KEEPALIVE_SECONDS", 600)),
             caldav_auth=_str("CALDAV_AUTH", "auto").lower(),
             enable_maps=_bool("ENABLE_MAPS", False),

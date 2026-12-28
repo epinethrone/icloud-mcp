@@ -5,6 +5,9 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **A tool refuses an argument it does not have** and names the nearest one, instead of ignoring it. `calendar_update_event` with a
+  misspelled `occurrence_start` changed the whole series, and `mail_send_message` with `is_draft` sent the mail. The same goes for
+  the fields of a postal address. An app that sent extra arguments without noticing now gets an error.
 - **`MAIL_PLAIN_TEXT_ONLY` (off by default) keeps HTML out of outgoing mail and drafts**, so there is only one text to approve. HTML from
   an agent is refused, an HTML message is forwarded as text, and changing a draft that has HTML leaves only its text. A message with
   HTML that was queued before you turned it on is not sent. An HTML file that is attached still goes out as a file. Also, with or
@@ -22,6 +25,11 @@ Update the Mac helper before the server whenever its version changes.
   again. The agent's upload link stays used up, so only the owner adds the next file.
   `FILE_TOKEN_PREFIX` starts every upload link with a name of your choice (`/files/<prefix>.<token>`), so one proxy in
   front of several of these servers can send each upload to the right one by its path.
+- **Attach a file without copying it through the model.** An attachment can name its source: `drive_path` for a file in iCloud Drive,
+  `from_mail` (`folder`, `uid`, `index`, `uidvalidity`) for an attachment of a received mail. It works only while `drive_get_file` or
+  `mail_get_attachment` is on, and limits, approval and the log of reads stay the same.
+  A misspelled field in an attachment is now refused, instead of sending the mail without its file. The limit on one request to `/mcp`
+  follows `MAX_ATTACHMENT_BYTES`, so a file within that limit is no longer refused for its base64 size.
 - **A forwarded email attachment goes out as the mail it is.** When a message you forward carries an attached email, it is
   now sent with its original bytes and headers untouched, so signatures such as DKIM still verify; before, it was written
   in a form no reader could take apart again, and reading it back failed. An attached mail nested more than 20 levels deep
@@ -48,6 +56,10 @@ Update the Mac helper before the server whenever its version changes.
   as soon as two messages were involved. They stopped before anything was moved or marked, so no mail was changed.
 - **A line separator in a name or subject no longer breaks the activity log.** A text with U+2028, U+2029 or U+0085 in it split its
   line in two when the log was read: the entry was missing on the Activity page, which said the log had been changed.
+
+- **Repeat calendar reads ask one question instead of one per calendar.** Events read are kept in memory for up to 10 minutes and
+  used only when the server, asked on that same call, reports that the calendar has not changed. `CALDAV_CACHE_SECONDS=0` turns it
+  off. `calendar_export_events` now reads calendars in parallel. Numbers in docs/PERFORMANCE.md.
 
 - **The activity log can also record what agents read.** `AUDIT_READS=true` (off by default) writes one line for each tool call that
   only reads: the app, the tool, where it looked, what it asked for and the subjects of the messages it opened, never their text.
