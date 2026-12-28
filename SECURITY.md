@@ -89,7 +89,8 @@ By default the server:
   calendar connections while the server was used within the last 10 minutes (`IMAP_IDLE_SECONDS`,
   `CALDAV_KEEPALIVE_SECONDS`); the mail folder list for 60 seconds; the structure of up to 5,000 recently searched messages
   (their parts, including attachment names and types, never bodies); the correspondent index for `mail_find_correspondent`
-  for 10 minutes; calendar names for 10 minutes; the address book, re-checked against the server at most every 2 minutes.
+  for 10 minutes; calendar names for 10 minutes; the events of recently read calendar ranges, for `CALDAV_CACHE_SECONDS` (10
+  minutes; 0 = off) and at most 8 million characters, used only while the server confirms the calendar has not changed; the address book, re-checked against the server at most every 2 minutes.
 - On the Mac, the helper keeps a Notes listing in memory for 30 seconds and drops it on any Notes change, and keeps the text
   it extracted from iCloud Drive files for `drive_search_content` on disk in a private cache
   (`~/Library/Application Support/icloud-mac-helper/drive-text-cache.sqlite`, mode 600), so searches stay fast and still
