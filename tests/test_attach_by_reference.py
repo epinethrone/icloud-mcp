@@ -7,9 +7,10 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 import test_oauth_flow as T
+from icloud_mcp import callctx, server
 from icloud_mcp.bridge import MacBridge
 from icloud_mcp.config import Settings
-from icloud_mcp.mail import MailService
+from icloud_mcp.mail import MailError, MailService
 from icloud_mcp.server import create_server
 
 @pytest.fixture
@@ -68,3 +69,25 @@ def test_a_reference_reaches_only_what_its_tool_can(s, monkeypatch):
         sent_with(s, monkeypatch, {"drive_path": "a"}, {"downloading": True, "message": "still downloading"})
     with pytest.raises(ToolError, match="needs a filename"):
         sent_with(s, monkeypatch, {"content_base64": "AAAA"})
+
+
+def test_a_read_by_reference_is_logged_as_the_tool_itself_would_be_also_when_it_fails(s, monkeypatch):
+    def attachment(self, folder, uid, index, uidvalidity=None):
+        if uid == 99:
+            raise MailError("No message with uid 99 in 'INBOX'.")
+        callctx.opened("Quarterly figures")
+        return {"filename": "q3.pdf", "content_type": "application/pdf", "content_base64": "JVBERi0="}
+    monkeypatch.setattr(MailService, "send", lambda self, **k: {"status": "sent"})
+    monkeypatch.setattr(MailService, "attachment_file", attachment)
+    monkeypatch.setattr(MailService, "get_attachment", attachment)
+    mcp = create_server(dataclasses.replace(s, audit_reads=True))[0]
+    for uid in (7, 99):
+        where = {"folder": "INBOX", "uid": uid, "index": 0}
+        for tool, args in (("mail_get_attachment", where), ("mail_send_message", {**MSG, "attachments": [{"from_mail": where}]})):
+            try:
+                call(mcp, tool, args)
+            except ToolError:
+                assert uid == 99
+    kept = [{k: v for k, v in e.items() if k in ("action", "ok", "summary", "details", "error")} for e in server._audit.reads.entries()]
+    assert len(kept) == 4 and kept[0] == kept[1] and kept[2] == kept[3]
+    assert not kept[0]["ok"] and "Quarterly figures" in kept[2]["summary"]

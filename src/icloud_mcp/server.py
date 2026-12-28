@@ -805,7 +805,17 @@ def _timed(check, secrets: tuple[str, ...] = ()) -> dict[str, Any]:
 
 def _file_fetcher(mcp: MCPServer, s: Settings, mail: MailService) -> Callable[[Attachment], dict[str, Any]]:
     """Reads an attachment named by reference. It can reach only what the matching tool can: with that tool off (its area, or
-    TOOLS), the reference is refused, and each read gets the line in the log of reads that the tool itself would."""
+    TOOLS), the reference is refused, and each read, also one that fails, gets the line in the log of reads that the tool itself would."""
+
+    def logged(tool: str, where: dict[str, Any], read: Callable[[], Any]) -> Any:
+        seen = len((callctx.current() or {}).get("subjects", []))
+        try:
+            got = read()
+        except Exception as e:
+            _audit_read(tool, where, False, redact_error(str(e), _error_secrets + _error_ids), [])
+            raise
+        _audit_read(tool, where, True, "", (callctx.current() or {}).get("subjects", [])[seen:])
+        return got
 
     def fetch(a: Attachment) -> dict[str, Any]:
         source, tool = ("drive_path", "drive_get_file") if a.drive_path is not None else ("from_mail", "mail_get_attachment")
@@ -813,14 +823,13 @@ def _file_fetcher(mcp: MCPServer, s: Settings, mail: MailService) -> Callable[[A
             raise ToolError(f"{source} is not available: {tool} is off on this server. Nothing was sent or saved.")
         if a.from_mail is not None:
             m = a.from_mail
-            got = mail.attachment_file(m.folder, m.uid, m.index, uidvalidity=m.uidvalidity)
-            _audit_read(tool, {"folder": m.folder, "uid": m.uid, "index": m.index}, True, "", [])
-            return got
-        raw = mcp._icloud_bridge.call("drive_get_file", {"path": a.drive_path, "max_bytes": min(s.max_attachment_bytes, 7340032)})
+            return logged(tool, {"folder": m.folder, "uid": m.uid, "index": m.index},
+                          lambda: mail.attachment_file(m.folder, m.uid, m.index, uidvalidity=m.uidvalidity))
+        raw = logged(tool, {"path": a.drive_path}, lambda: mcp._icloud_bridge.call(
+            "drive_get_file", {"path": a.drive_path, "max_bytes": min(s.max_attachment_bytes, 7340032)}))
         if not isinstance(raw, dict) or not isinstance(raw.get("data_base64"), str):
             why = raw.get("message") if isinstance(raw, dict) else None
             raise ToolError(f"'{a.drive_path}' could not be attached yet: {why or 'the Mac sent no file'}. Nothing was sent or saved; try again in a minute.")
-        _audit_read(tool, {"path": a.drive_path}, True, "", [])
         return {"filename": raw.get("name"), "content_type": raw.get("mime_type"), "content_base64": raw["data_base64"]}
 
     return fetch
