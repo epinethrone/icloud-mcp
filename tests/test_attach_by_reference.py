@@ -12,6 +12,7 @@ from icloud_mcp.bridge import MacBridge
 from icloud_mcp.config import Settings
 from icloud_mcp.mail import MailError, MailService
 from icloud_mcp.server import create_server
+from test_partial_fetch import svc  # noqa: F401  (the fixture: a mailbox whose UIDVALIDITY is 9)
 
 @pytest.fixture
 def s(tmp_path, monkeypatch):
@@ -91,3 +92,18 @@ def test_a_read_by_reference_is_logged_as_the_tool_itself_would_be_also_when_it_
     kept = [{k: v for k, v in e.items() if k in ("action", "ok", "summary", "details", "error")} for e in server._audit.reads.entries()]
     assert len(kept) == 4 and kept[0] == kept[1] and kept[2] == kept[3]
     assert not kept[0]["ok"] and "Quarterly figures" in kept[2]["summary"]
+
+
+def test_a_reference_from_before_the_folder_was_renumbered_is_refused(svc, s, monkeypatch):  # noqa: F811
+    _, _, _, pdf = svc
+    sent = []
+    monkeypatch.setattr(MailService, "send", lambda self, **k: sent.append(k["attachments"]) or {"status": "sent"})
+    mcp = create_server(s)[0]
+
+    def attach(uidvalidity):
+        call(mcp, "mail_send_message", {**MSG, "attachments": [{"from_mail": {"folder": "INBOX", "uid": 1, "index": 1, "uidvalidity": uidvalidity}}]})
+    attach(9)
+    assert [(a["filename"], base64.b64decode(a["content_base64"])) for a in sent.pop()] == [("report.pdf", pdf)]
+    with pytest.raises(ToolError, match="out of date"):
+        attach(8)
+    assert sent == []
