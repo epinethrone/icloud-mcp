@@ -48,6 +48,8 @@ _CODE_TTL = 300
 _MAX_FAILURES = 10
 _FAILURE_WINDOW = 900
 _MAX_CLIENTS = 100     # registrations are open (that is how claude.ai connects), so the file they land in must stay bounded
+_MAX_CLIENT_CHARS = 16_000   # one registration, as stored
+_MAX_PENDING = 500           # connect pages waiting for the owner; each is one unauthenticated request
 
 
 def _h(token: str) -> str:
@@ -248,13 +250,16 @@ class OwnerOAuthProvider:
                     "invalid_redirect_uri",
                     f"Redirect host not allowed by OAUTH_ALLOWED_REDIRECT_HOSTS: {urlsplit(str(uri)).hostname}",
                 )
+        record = client_info.model_dump(mode="json")
+        if len(json.dumps(record)) > _MAX_CLIENT_CHARS:      # anyone may register, and the record is written to disk
+            raise RegistrationError("invalid_client_metadata", f"The registration is larger than {_MAX_CLIENT_CHARS} characters.")
         with self._lock:
             if client_info.client_id not in self.clients and len(self.clients) >= _MAX_CLIENTS:
                 self._prune_clients()
                 if len(self.clients) >= _MAX_CLIENTS:
                     raise RegistrationError("invalid_client_metadata",
                                             "Too many registered clients. The owner can revoke old ones by deleting oauth_state.json.")
-            self.clients[client_info.client_id] = client_info.model_dump(mode="json")
+            self.clients[client_info.client_id] = record
             self._save()
 
     def _prune_clients(self) -> None:
@@ -266,12 +271,22 @@ class OwnerOAuthProvider:
         idle = sorted((cid for cid in self.clients if cid not in live), key=lambda cid: self.clients[cid].get("client_id_issued_at") or 0)
         for cid in idle[:max(0, len(self.clients) - _MAX_CLIENTS // 2)]:
             del self.clients[cid]
+        # Still full: every registration waits on an unanswered connect page, which costs a stranger one request each. The
+        # oldest of those make room, so a flood cannot lock the owner out. An app with a token or a code is never dropped.
+        held = ({v["client_id"] for v in self.access.values()} | {v["client_id"] for v in self.refresh.values()}
+                | {c.client_id for c in self.codes.values()})
+        waiting = sorted((cid for cid in self.clients if cid not in held), key=lambda cid: self.clients[cid].get("client_id_issued_at") or 0)
+        for cid in waiting[:max(0, len(self.clients) - _MAX_CLIENTS + 1)]:
+            del self.clients[cid]
+            self.pending = {k: v for k, v in self.pending.items() if v["client_id"] != cid}
 
     # -- authorization (consent page lives in register_routes) -------------------------
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         pid = secrets.token_urlsafe(32)
         with self._lock:
             self._prune()
+            while len(self.pending) >= _MAX_PENDING:         # oldest first (a dict keeps insertion order)
+                self.pending.pop(next(iter(self.pending)))
             self.pending[pid] = {"client_id": client.client_id, "client_name": client.client_name, "params": params,
                                  "expires_at": time.time() + _PENDING_TTL}
         return f"{self.s.public_url}/login?{urlencode({'p': pid})}"

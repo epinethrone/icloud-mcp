@@ -374,6 +374,8 @@ class MacBridge:
                                   "change; try again in a minute, or run icloud_get_helper_status to see how long jobs take.")
             raise BridgeError(f"The Mac did not pick up the request within {self.timeout}s: it may have just gone to sleep or lost its "
                               "connection. Run icloud_get_helper_status, and tell the user instead of retrying repeatedly.")
+        with self._cond:
+            self._jobs.pop(job.id, None)         # answered: a note or message it carried is not kept in memory
         if not job.ok:
             err = job.error or "The Mac helper reported an error."
             if "-1728" in err:                                     # Apple's "object not found"

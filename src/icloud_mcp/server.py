@@ -38,6 +38,7 @@ from .cal import CalendarError, CalendarService, get_tz, too_frequent
 from .imessage import IMessageError, IMessageService
 from .keepalive import TICKER
 from .outbox import Outbox
+from .pagelimit import PageBodyLimit
 from .config import Settings
 from .contacts import ContactsError, ContactsService
 from .instructions import build_instructions, read_agent_notes
@@ -3894,7 +3895,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
 def build_app(s: Settings, mcp: MCPServer):
     """The ASGI app exactly as served in production (used by main() and by the tests)."""
     extra_hosts = [h.strip() for h in os.environ.get("MCP_EXTRA_ALLOWED_HOSTS", "").split(",") if h.strip()]
-    return mcp.streamable_http_app(
+    app = mcp.streamable_http_app(
         host=s.host,
         stateless_http=s.stateless_http,
         json_response=s.json_response,          # one plain JSON body per call: no tool here streams progress mid-call
@@ -3906,6 +3907,8 @@ def build_app(s: Settings, mcp: MCPServer):
             allowed_origins=[s.public_url, "https://claude.ai", "https://claude.com", "https://chatgpt.com", "https://chat.openai.com"],
         ),
     )
+    app.add_middleware(PageBodyLimit)
+    return app
 
 
 def load_env_file(path: str) -> None:

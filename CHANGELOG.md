@@ -3,7 +3,7 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
-## Unreleased
+## 0.15.0
 
 - **A tool refuses an argument it does not have** and names the nearest one, instead of ignoring it. `calendar_update_event` with a
   misspelled `occurrence_start` changed the whole series, and `mail_send_message` with `is_draft` sent the mail. The same goes for
@@ -43,7 +43,6 @@ Update the Mac helper before the server whenever its version changes.
   address that is yours: the Apple ID, the mail logins and `OWNER_ADDRESSES`. `name@icloud.com`, `name@me.com` and `name@mac.com`
   count as one person, also for invitations, and `mail_find_correspondent` no longer lists you under another address. One you name
   in `cc` yourself is kept.
-
 - **Replies can come from the address that received the message.** With `SENDER_ADDRESSES` (off when empty) you list the iCloud
   aliases and custom-domain addresses you send from. A reply then comes from the one your mail server says the message was
   delivered to. To and Cc count only when it does not say, because a sender can write any address there. `from_address` on
@@ -56,18 +55,15 @@ Update the Mac helper before the server whenever its version changes.
   as soon as two messages were involved. They stopped before anything was moved or marked, so no mail was changed.
 - **A line separator in a name or subject no longer breaks the activity log.** A text with U+2028, U+2029 or U+0085 in it split its
   line in two when the log was read: the entry was missing on the Activity page, which said the log had been changed.
-
 - **Repeat calendar reads ask one question instead of one per calendar.** Events read are kept in memory for up to 10 minutes and
   used only when the server, asked on that same call, reports that the calendar has not changed. `CALDAV_CACHE_SECONDS=0` turns it
   off. `calendar_export_events` now reads calendars in parallel. Numbers in docs/PERFORMANCE.md.
-
 - **The activity log can also record what agents read.** `AUDIT_READS=true` (off by default) writes one line for each tool call that
   only reads: the app, the tool, where it looked, what it asked for and the subjects of the messages it opened, never their text.
   What it asked for can be search words, an address, an iMessage chat, a person or place in Photos, a Drive path, or which health
   figures and dates. For Maps the line does not say which place, and the clock and the two diagnostics are left out. These lines go to
   `DATA_DIR/reads.jsonl`, are kept for `AUDIT_KEEP_DAYS` and have their own filter on the Activity page; the other lists and the
   Overview do not change.
-
 - **Old activity entries go on time.** They were dropped only when a new one was written, so on a quiet server, or with
   `AUDIT_LOG=false`, they stayed longer than `AUDIT_KEEP_DAYS`. The server now looks every hour.
 - **The Activity page opens faster when the log is long.** It checks the entries added since the last look, and all of them again
@@ -102,6 +98,9 @@ Update the Mac helper before the server whenever its version changes.
   **Before upgrading**, check that your switches are true, yes, on or 1, or false, no, off or 0, and that `CALDAV_AUTH`, if you set
   it, is `auto` or `basic`: any other value was read as `auto`, and now stops the server too. New and off by default:
   `APPROVAL_LOCKED=true` refuses to start unless mail approval is on and the dashboard cannot turn it off.
+- **Hardening.** Web pages refuse a request body over 256 KB before reading it; app registrations are limited in size, and a flood of
+  them no longer blocks a new one (the oldest unanswered make room); a result from the Mac helper is dropped from memory once
+  delivered; more ways of hiding text in HTML mail are recognised, and messages spelled in invisible variation selectors are removed.
 - **python-multipart 0.0.37 in the Docker image, for CVE-2026-149228**, about form bodies that take very long to parse. It is fixed
   in 0.0.35, which is now the oldest version pip and uvx install with this server.
 - **A client can hear that you approved or discarded a request.** With the MCP events extension (beta), a client polls for `approval.decided` and gets the `outbox_id`, the kind and the decision, so an agent learns your decision without asking you. Approved does not mean delivered, and a request that expires is not reported. An event never holds a text, subject, name or address. There is nothing to set up, and nothing changes for clients without events.
