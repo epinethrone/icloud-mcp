@@ -5,6 +5,12 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **`MAIL_PLAIN_TEXT_ONLY` (off by default) keeps HTML out of outgoing mail and drafts**, so there is only one text to approve. HTML from
+  an agent is refused, an HTML message is forwarded as text, and changing a draft that has HTML leaves only its text. A message with
+  HTML that was queued before you turned it on is not sent. An HTML file that is attached still goes out as a file. Also, with or
+  without the setting, one odd message no longer closes the approval pages: `<ol start>` without a number in its HTML, or a character
+  set such as `idna`, made them fail for as long as the message waited, and a received message like that could not be read. Its bare
+  words are shown now.
 - **A mail can wait for a file.** An attachment with only a `filename` and no `content_base64` makes the mail wait for that
   file, also with `SEND_REQUIRES_APPROVAL=false`. The tool result gives the owner a link to `/dashboard/attach/<id>`, where
   they drop or choose the file and send the mail, and gives the agent an `upload_url` per file, so an agent with a shell can

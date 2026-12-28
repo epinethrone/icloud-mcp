@@ -230,6 +230,7 @@ class Settings:
     safety_screen: str = ""                 # SAFETY_SCREEN: "" (built-in patterns) or "command:<path>" (the owner's own classifier)
     sender_addresses: tuple[str, ...] = ()  # SENDER_ADDRESSES: more addresses mail may be sent from; a reply uses the one that got the message
     approval_locked: bool = False           # APPROVAL_LOCKED: refuse to start unless mail approval is on and the dashboard cannot turn it off
+    plain_text_only: bool = False           # MAIL_PLAIN_TEXT_ONLY: outgoing mail and drafts carry no HTML version
     owner_addresses: tuple[str, ...] = ()   # OWNER_ADDRESSES: more addresses that are the owner's (aliases), e.g. on invitations
     shortcuts_allow: tuple[str, ...] = ()   # SHORTCUTS_ALLOW: exact Shortcut names the assistant may run (the Mac keeps its own list too)
     client_ip_header: str = "auto"  # CLIENT_IP_HEADER: which header names the caller for the sign-in lockout (see auth.client_source)
@@ -359,6 +360,7 @@ class Settings:
             safety_screen=_str("SAFETY_SCREEN"),
             sender_addresses=tuple(a.lower() for a in _list("SENDER_ADDRESSES")),
             approval_locked=_bool("APPROVAL_LOCKED", False),
+            plain_text_only=_bool("MAIL_PLAIN_TEXT_ONLY", False),
             owner_addresses=tuple(a.strip().lower() for a in _list("OWNER_ADDRESSES") if a.strip()),
             shortcuts_allow=tuple(n.strip() for n in _str("SHORTCUTS_ALLOW").split(";" if ";" in _str("SHORTCUTS_ALLOW") else ",") if n.strip()),
             client_ip_header=_str("CLIENT_IP_HEADER", "auto").lower(),

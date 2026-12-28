@@ -323,6 +323,7 @@ A connector that can read your mail and act for you is a prompt-injection target
 | Risk | Default | Setting |
 |---|---|---|
 | Agent sends mail on injected instructions | Sending only **queues** the message for your approval on `/dashboard/approvals` (`/outbox` with `DASHBOARD=false`; locally: saves it to Drafts) | `SEND_REQUIRES_APPROVAL=true` |
+| The HTML version of a mail says something other than the text you read | Both go out. The approval page shows the HTML version too, with its source, and asks for an extra tick | `MAIL_PLAIN_TEXT_ONLY=true` removes the HTML version entirely |
 | Agent emails invitations to strangers | Attendee changes are **blocked** | `ALLOW_CALENDAR_INVITES=false` |
 | Agent invites the wrong people once invites are on | Any address, at most 10 guests | `INVITE_ALLOWLIST`, `MAX_ATTENDEES` |
 | Agent puts a stranger's address on a real contact so a later reply goes there | Allowed, but the address is marked as agent-added in results and on the approval page | `CONTACTS_ALLOW_EMAIL_CHANGES=false` to block it |
@@ -629,6 +630,7 @@ Everything is an environment variable. [`.env.example`](https://github.com/epine
 | `SEND_ALLOWLIST` | empty | Only these addresses or domains may receive mail (`@example.org,friend@example.com`) |
 | `MAX_RECIPIENTS` | 25 | Per message |
 | `ALLOW_PERMANENT_DELETE` | false | Allow deleting mail from Trash |
+| `MAIL_PLAIN_TEXT_ONLY` | false | Outgoing mail and drafts carry no HTML version, so there is only one text to approve; an HTML message is forwarded as text |
 | `SAVE_SENT_COPY` | true | Copy sent mail to Sent (iCloud doesn't do it itself) |
 | `MAX_BODY_CHARS`, `MAX_ATTACHMENT_BYTES` | 30000, 5 MiB | Result size caps |
 | `FILE_TOKEN_PREFIX` | empty | Starts every upload link of a mail that waits for a file (`/files/<prefix>.<token>`). Set it when one proxy serves several of these servers on one address: it can then send each upload to the right one by its path alone |
