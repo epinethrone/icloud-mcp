@@ -25,6 +25,11 @@ Update the Mac helper before the server whenever its version changes.
   again. The agent's upload link stays used up, so only the owner adds the next file.
   `FILE_TOKEN_PREFIX` starts every upload link with a name of your choice (`/files/<prefix>.<token>`), so one proxy in
   front of several of these servers can send each upload to the right one by its path.
+- **Attach a file without copying it through the model.** An attachment can name its source: `drive_path` for a file in iCloud Drive,
+  `from_mail` (`folder`, `uid`, `index`, `uidvalidity`) for an attachment of a received mail. It works only while `drive_get_file` or
+  `mail_get_attachment` is on, and limits, approval and the log of reads stay the same.
+  A misspelled field in an attachment is now refused, instead of sending the mail without its file. The limit on one request to `/mcp`
+  follows `MAX_ATTACHMENT_BYTES`, so a file within that limit is no longer refused for its base64 size.
 - **A forwarded email attachment goes out as the mail it is.** When a message you forward carries an attached email, it is
   now sent with its original bytes and headers untouched, so signatures such as DKIM still verify; before, it was written
   in a form no reader could take apart again, and reading it back failed. An attached mail nested more than 20 levels deep

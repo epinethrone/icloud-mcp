@@ -1849,7 +1849,34 @@ class MailService:
         return mailparts.leaf_message(mime, body), len(parts)
 
     @_retrying
+    def attachment_file(self, folder: str, uid: int, index: int, *, uidvalidity: int | None = None) -> dict[str, Any]:
+        """One attachment of a received message, as an attachment for a new one: its exact bytes, name and type."""
+        part = self._read_attachment(folder, uid, index, uidvalidity)
+        data = attachment_bytes(part)
+        name = part.get_filename() or f"part-{index}"
+        if len(data) > self.s.max_attachment_bytes:
+            raise MailError(f"Attachment '{name}' is {len(data)} bytes; the limit is {self.s.max_attachment_bytes} (MAX_ATTACHMENT_BYTES).")
+        ctype, charset = part.get_content_type(), part.get_content_charset()
+        return {"filename": name, "content_type": f"{ctype}; charset={charset}" if charset else ctype,
+                "content_base64": base64.b64encode(data).decode()}
+
+    @_retrying
     def get_attachment(self, folder: str, uid: int, index: int, *, uidvalidity: int | None = None) -> dict[str, Any]:
+        part = self._read_attachment(folder, uid, index, uidvalidity)
+        data = attachment_bytes(part)
+        ctype = part.get_content_type()
+        meta = {"notice": UNTRUSTED_NOTICE, "filename": part.get_filename() or f"part-{index}", "content_type": ctype, "size": len(data)}
+        if len(data) > self.s.max_attachment_bytes:
+            return {**meta, "error": f"Attachment exceeds MAX_ATTACHMENT_BYTES ({self.s.max_attachment_bytes})."}
+        if ctype.startswith("text/") or ctype in ("application/json", "application/xml", "message/rfc822"):
+            charset = part.get_content_charset() or "utf-8"
+            try:
+                return {**meta, "text": data.decode(charset, errors="replace")[: self.s.max_body_chars]}
+            except LookupError:
+                return {**meta, "text": data.decode("utf-8", errors="replace")[: self.s.max_body_chars]}
+        return {**meta, "content_base64": base64.b64encode(data).decode()}
+
+    def _read_attachment(self, folder: str, uid: int, index: int, uidvalidity: int | None) -> email.message.Message:
         found = None
         with self.imap() as c:
             folder = self.resolve_folder(c, folder)
@@ -1866,18 +1893,7 @@ class MailService:
         if part is None:
             raise MailError(f"Attachment index {index} out of range (message has {count}). Indexes come from the 'attachments' list "
                             "of mail_get_message.")
-        data = attachment_bytes(part)
-        ctype = part.get_content_type()
-        meta = {"notice": UNTRUSTED_NOTICE, "filename": part.get_filename() or f"part-{index}", "content_type": ctype, "size": len(data)}
-        if len(data) > self.s.max_attachment_bytes:
-            return {**meta, "error": f"Attachment exceeds MAX_ATTACHMENT_BYTES ({self.s.max_attachment_bytes})."}
-        if ctype.startswith("text/") or ctype in ("application/json", "application/xml", "message/rfc822"):
-            charset = part.get_content_charset() or "utf-8"
-            try:
-                return {**meta, "text": data.decode(charset, errors="replace")[: self.s.max_body_chars]}
-            except LookupError:
-                return {**meta, "text": data.decode("utf-8", errors="replace")[: self.s.max_body_chars]}
-        return {**meta, "content_base64": base64.b64encode(data).decode()}
+        return part
 
     @_retrying
     def get_thread(self, folder: str, uid: int, *, uidvalidity: int | None = None) -> dict[str, Any]:
