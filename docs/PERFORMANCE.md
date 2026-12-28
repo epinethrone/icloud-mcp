@@ -387,6 +387,33 @@ iCloud answers `STATUS (... HIGHESTMODSEQ)`, so a quiet `mail_list_changes` poll
 calendar list with Basic credentials sent up front works on iCloud. The local stack's request counts differ from iCloud's
 (Radicale needs no principal discovery round trips); compare live numbers with live numbers.
 
+## Kept calendar events (28 December 2026)
+
+Local stack, both versions run in turn on the same data. **Not measured against iCloud.**
+
+`dev/bench.py --local --latency-ms 40`, median of 3 runs of 5. The bench does not warm spare connections, so the old reads ran one
+after another:
+
+| scenario | before | after |
+|---|---|---|
+| `calendar_list_events` 7 days | 0.429 s, 5 requests | 0.286 s, 1 |
+| `calendar_list_events` 30 days | 0.398 s, 5 | 0.282 s, 1 |
+| `calendar_find_free_time` 14 days | 0.379 s, 5 | 0.237 s, 1 |
+| calendar create + update + delete | 1.395 s, 9 | 1.476 s, 6 (no gain) |
+| mail and contacts | unchanged | unchanged |
+
+With `prewarm()` (4 pooled connections, as on a server after start) and 80 ms per request, median of 7, two rounds each:
+
+| scenario | before | after |
+|---|---|---|
+| list 7 days, 5 calendars | 0.27 to 0.30 s, 5 requests | 0.19 to 0.20 s, 1 |
+| list 7 days, 17 calendars | 0.72 to 0.74 s, 17 | 0.16 to 0.18 s, 1 |
+| export 7 days, 5 calendars | 0.75 s, 5 | 0.27 s, 5 in parallel |
+| export 7 days, 17 calendars | 2.63 s, 17 | 0.72 to 0.91 s, 17 in parallel |
+
+The first read of a range costs what it did. With no latency added, a cold calendar list went from 5 to 23 ms: Radicale works its
+change tag out on request.
+
 ## Next release: full tool descriptions (a deliberate size increase)
 
 Every tool description now follows one template: a first sentence with the verb, the resource and what sets the tool apart;

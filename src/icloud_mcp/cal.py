@@ -680,10 +680,16 @@ def _search_expanded(cal: Any, s_dt: datetime, e_dt: datetime, skipped: list[int
     recurring_ical_events as search(expand=True) would. Only the dated exceptions of a set-aside series come back. An
     object without RRULE/RDATE keeps its own VEVENTs, each only when the library finds it in the range; an object that
     cannot be read or expanded is left out (a stranger's invitation must not fail the listing)."""
+    return _expand([o.data or "" for o in cal.search(start=s_dt, end=e_dt, event=True, expand=False)], s_dt, e_dt, skipped)
+
+
+def _expand(objects: list[str], s_dt: datetime, e_dt: datetime, skipped: list[int]) -> list[icalendar.Component]:
+    """_search_expanded for stored objects already read; one that has nothing in [s_dt, e_dt) adds nothing. (A set-aside series
+    just outside the range may still be counted in `skipped`: the note errs towards saying too much.)"""
     out: list[icalendar.Component] = []
-    for o in cal.search(start=s_dt, end=e_dt, event=True, expand=False):
+    for data in objects:
         try:
-            parsed = icalendar.Calendar.from_ical(o.data or "")
+            parsed = icalendar.Calendar.from_ical(data)
             risky = [c for c in parsed.walk("VEVENT") if c.get("rrule") is not None and _risky(c.get("rrule"), _dt(c, "dtstart"), e_dt)]
             if risky:
                 skipped.append(len(risky))
@@ -872,7 +878,67 @@ def _is_transport_error(exc: BaseException | None) -> bool:
 _reconnecting = callctx.retry_once_if_safe(_is_transport_error)
 
 _CALDAV_NS = "{urn:ietf:params:xml:ns:caldav}"
-_LIST_PROPS = ["{DAV:}resourcetype", "{DAV:}displayname", _CALDAV_NS + "supported-calendar-component-set"]
+_CTAG = "{http://calendarserver.org/ns/}getctag"          # changes with any change to the calendar's contents
+# Written out, because caldav leaves a property it does not know (getctag) out of the request without a word.
+_PROPFIND = ('<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" '
+             'xmlns:cs="http://calendarserver.org/ns/"><d:prop>%s</d:prop></d:propfind>')
+_LIST_BODY = _PROPFIND % "<d:resourcetype/><d:displayname/><c:supported-calendar-component-set/><cs:getctag/>"
+_CTAG_BODY = _PROPFIND % "<cs:getctag/>"
+_EDGE = timedelta(hours=15)                                # more than any time zone's offset
+_READS_MAX_CHARS = 8_000_000                               # events kept in memory for _EventCache, over all calendars
+
+
+def _path(url: Any) -> str:
+    return unquote(urlsplit(str(url)).path).rstrip("/")
+
+
+class _EventCache:
+    """The stored events of recently read calendar ranges, as text. An entry is used only while the server, asked again on that
+    very call, still reports the change tag (ctag) that was read BEFORE the entry's events. So a change made anywhere is seen on
+    the next read, and a change during a read at worst causes one more download. A server without ctags is never cached."""
+
+    def __init__(self, seconds: int) -> None:
+        self.seconds = seconds
+        self._lock = threading.Lock()
+        self._kept: dict[str, tuple[str, datetime, datetime, list[str], float]] = {}     # path: ctag, from, to, objects, read at
+        self.tags: dict[str, str] = {}               # the ctags last read, by path; each was read before any use of it
+        self.gen = 0                                 # bumped by our own writes: a read under way then is not kept
+
+    def get(self, path: str, tag: str | None, s_dt: datetime, e_dt: datetime) -> list[str] | None:
+        with self._lock:
+            hit = self._kept.get(path)
+            if hit is None or not tag or hit[0] != tag or time.monotonic() - hit[4] > self.seconds:
+                return None
+            # The margin: an all-day or floating event has no zone, so near an edge the server may have placed it outside.
+            if hit[1] + _EDGE > s_dt or e_dt > hit[2] - _EDGE:
+                return None
+            # Every object is parsed again on each use: a day out of a kept year is quicker to ask for.
+            if len(hit[3]) > 200 and hit[2] - hit[1] > 4 * (e_dt - s_dt + timedelta(days=3)):
+                return None
+            return hit[3]
+
+    def put(self, path: str, tag: str | None, s_dt: datetime, e_dt: datetime, objects: list[str], gen: int) -> None:
+        size = sum(map(len, objects))
+        with self._lock:
+            now = time.monotonic()
+            self._kept = {k: v for k, v in self._kept.items() if now - v[4] <= self.seconds and k != path}
+            if not tag or gen != self.gen or size > _READS_MAX_CHARS:
+                return
+            while self._kept and size + sum(len(o) for v in self._kept.values() for o in v[3]) > _READS_MAX_CHARS:
+                del self._kept[next(iter(self._kept))]                 # oldest first
+            self._kept[path] = (tag, s_dt, e_dt, objects, now)
+
+    def expire(self, now: float) -> None:
+        """Run by the keep-alive ticker, so events do not outlive their time in memory on an idle server."""
+        with self._lock:
+            self._kept = {k: v for k, v in self._kept.items() if now - v[4] <= self.seconds}
+
+    def wrote(self, urls: tuple[str, ...]) -> None:
+        """We changed these calendars (all, when none is named): never answer from before that, whatever the ctag says."""
+        with self._lock:
+            self.gen += 1
+            for path in [_path(u) for u in urls] or list(self._kept):
+                self._kept.pop(path, None)
 
 
 def _host(url: Any) -> str:
@@ -932,6 +998,7 @@ class CalendarService:
         self.outbox: Any = None            # ALLOW_CALENDAR_INVITES=approve: writes that email people wait here (set by the server)
         self._last_activity = 0.0
         self._ticking = False
+        self._events = _EventCache(settings.caldav_cache_seconds)
 
     # -- the connection pool ------------------------------------------------------
     def _open(self) -> _Conn:
@@ -1014,6 +1081,7 @@ class CalendarService:
         if not self._ticking and self.s.caldav_keepalive_seconds > 0:
             self._ticking = True
             TICKER.add(self._keepalive)
+            TICKER.add(self._events.expire)
 
     def _drop_client(self) -> None:
         """The call on this thread is about to retry after a dead connection: the retry must use a brand-new one."""
@@ -1096,6 +1164,16 @@ class CalendarService:
             self._checkin(conn)
         finally:
             tl.conn = None
+            wrote, tl.wrote = getattr(tl, "wrote", None), None
+            if wrote is not None:
+                self._events.wrote(wrote)
+
+    def _writing(self, *calendars: Any) -> None:
+        """Called just before a write goes out: from here on a transport error must not be retried (the write may have landed),
+        and what was kept of these calendars' events (every calendar's, when none is named) is dropped when the call ends."""
+        self._tl.mutated = True
+        before = getattr(self._tl, "wrote", None)
+        self._tl.wrote = () if not calendars or before == () else (*(before or ()), *(str(c) for c in calendars))
 
     def _cal_name(self, cal: Any) -> str:
         if cal is None:
@@ -1161,7 +1239,7 @@ class CalendarService:
                 if urlsplit(str(principal.url)).scheme == "https" and urlsplit(home).scheme != "https":
                     raise CalendarError("The CalDAV server named a calendar home that is not https; not followed.")
             try:
-                resp = client.propfind(home, props=_LIST_PROPS, depth=1)
+                resp = client.propfind(home, props=_LIST_BODY, depth=1)
                 status = resp.status
             except caldav.error.AuthorizationError:
                 if not kept:
@@ -1173,6 +1251,7 @@ class CalendarService:
                 raise caldav.error.PropfindError(url=home, reason=f"listing calendars failed with HTTP {status}")
             home, kept = None, False
         self._home_url = home
+        self._keep_tags(resp)
         out = []
         for r in resp.results or []:
             kinds = r.properties.get("{DAV:}resourcetype") or []
@@ -1183,6 +1262,25 @@ class CalendarService:
             comps = r.properties.get(_CALDAV_NS + "supported-calendar-component-set")
             out.append((href, str(name), self._holds_events(client, href, comps)))
         return out
+
+    def _keep_tags(self, resp: Any) -> dict[str, str]:
+        tags = {_path(r.href): str(t) for r in resp.results or [] if (t := r.properties.get(_CTAG))}
+        self._events.tags.update(tags)
+        return tags
+
+    def _current_tags(self, principal: Any, cals: list[Any]) -> dict[str, str]:
+        """The calendars' ctags as the server reports them now, in one PROPFIND (on the calendar itself when only one is asked
+        for). Empty when that fails: every calendar is then read in full, which reports the failure properly if it is real."""
+        url, depth = (str(cals[0].url), 0) if len(cals) == 1 else (self._home_url, 1)
+        if not url:
+            return {}
+        try:
+            resp = principal.client.propfind(url, props=_CTAG_BODY, depth=depth)
+            return self._keep_tags(resp) if resp.status in (200, 207) else {}
+        except caldav.error.DAVError as e:
+            if _is_transport_error(e):
+                raise
+            return {}
 
     def _holds_events(self, client: Any, href: str, comps: Any) -> bool:
         """From the list's component set: a missing one means any component (VEVENT included). One that did not parse is
@@ -1246,7 +1344,7 @@ class CalendarService:
         with self._principal() as p:
             if any(self._cal_name(c).lower() == name.lower() for c in self._calendars(p)):
                 raise CalendarError(f"There is already a calendar called '{name}'.")
-            self._tl.mutated = True
+            self._writing()
             cal = p.make_calendar(name=name, cal_id=str(uuid.uuid4()))
         self._calendars_changed()
         return {"created": True, "name": name, "id": self._cal_id(cal)}
@@ -1259,7 +1357,7 @@ class CalendarService:
             old = self._cal_name(cal)
             if new_name.lower() != old.lower() and any(self._cal_name(c).lower() == new_name.lower() for c in self._calendars(p)):
                 raise CalendarError(f"There is already a calendar called '{new_name}'.")
-            self._tl.mutated = True
+            self._writing()
             cal.set_properties([dav_elements.DisplayName(new_name)])
         self._calendars_changed()
         return {"renamed": True, "from": old, "to": new_name}
@@ -1288,7 +1386,7 @@ class CalendarService:
                         "note": "Show the owner the count. To go ahead, call again with this confirm_token. " + restore}
             if count and (why := confirm_problem(confirm_token, "calendar", str(cal.url), count)):
                 raise CalendarError(why)
-            self._tl.mutated = True
+            self._writing()
             try:
                 cal.delete()
             except Exception as e:  # noqa: BLE001
@@ -1353,6 +1451,7 @@ class CalendarService:
             out["hint"] = f"Descriptions are cut at {_DESCRIPTION_CHARS} characters; calendar_get_event returns the whole text."
         return out
 
+    @_reconnecting
     def export_events(self, start: str | None = None, end: str | None = None, *, calendar: str | None = None) -> dict[str, Any]:
         """The events of one or all calendars in a range as one iCalendar document: the stored events as they are
         (a series stays a series, with its rule and exceptions), so the file imports back as the same events."""
@@ -1373,21 +1472,16 @@ class CalendarService:
         out.add("version", "2.0")
         seen_events: set[tuple[str, str]] = set()
         seen_zones: set[str] = set()
-        names: list[str] = []
         not_read: list[str] = []
         count = 0
         with self._principal() as p:
-            for cal in self._pick(p, calendar):
-                name = self._cal_name(cal)
-                names.append(name)
-                try:
-                    objects = cal.search(start=s_dt, end=e_dt, event=True, expand=False)
-                except Exception:  # noqa: BLE001 - one unreadable calendar must not sink the whole export
-                    not_read.append(name)
-                    continue
-                for obj in objects:
+            cals = self._pick(p, calendar)
+            names = [self._cal_name(c) for c in cals]
+            read = lambda cal: [o.data or "" for o in cal.search(start=s_dt, end=e_dt, event=True, expand=False)]   # noqa: E731
+            for objects in self._each_calendar_or_skip(p, cals, read, not_read):     # one unreadable calendar must not sink the export
+                for data in objects or []:
                     try:
-                        parsed = icalendar.Calendar.from_ical(obj.data or "")
+                        parsed = icalendar.Calendar.from_ical(data)
                     except Exception:  # noqa: BLE001 - an unreadable object is left out, as in search
                         continue
                     for zone in parsed.walk("VTIMEZONE"):
@@ -1489,7 +1583,7 @@ class CalendarService:
                     if comp.get("dtstamp") is None:
                         comp.add("dtstamp", datetime.now(timezone.utc))
                     wrapper.add_component(comp)
-                self._tl.mutated = True              # from here on a transport error must not be retried
+                self._writing(cal.url)
                 cal.save_event(self._serialize(wrapper))
                 created.append(uid)
             return {**base, "imported": True, "created": len(created), "uids": created,
@@ -1597,13 +1691,41 @@ class CalendarService:
         names = [self._cal_name(c) for c in cals]
         callctx.stage(f"CalDAV search in {len(cals)} calendar(s)")
         skipped = skipped if skipped is not None else []
-        search = lambda cal: _search_expanded(cal, s_dt, e_dt, skipped)   # noqa: E731
+        search = self._reader(principal, cals, s_dt, e_dt, skipped)
         found = (self._each_calendar_or_skip(principal, cals, search, not_read) if not_read is not None
                  else self._each_calendar(principal, cals, search))
         for name, comps in zip(names, found):
             for comp in comps or []:
                 if readable_event(comp):
                     yield name, comp
+
+    def _reader(self, principal: Any, cals: list[Any], s_dt: datetime, e_dt: datetime, skipped: list[int]) -> Any:
+        """How _occurrences reads one calendar: from the events kept of it when the server says nothing changed, else with one
+        REPORT, whose events are kept. The REPORT asks for whole days around the range, so that the next question about the
+        same days (a free-time search from "now", the conflict check of a new event) is answered from it too."""
+        cache = self._events
+        if cache.seconds <= 0 or getattr(principal, "client", None) is None:
+            return lambda cal: _search_expanded(cal, s_dt, e_dt, skipped)
+        gen = cache.gen
+        kept = any(_path(c.url) in cache._kept for c in cals)
+        # Nothing kept: the tags from the calendar list will do. They are older than the read, which can only cost a download later.
+        tags = self._current_tags(principal, cals) if kept else dict(cache.tags)
+        day = timedelta(days=1)
+        lo = s_dt.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - day
+        hi = e_dt.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) + 2 * day
+
+        def read(cal: Any) -> list[icalendar.Component]:
+            path = _path(cal.url)
+            tag = tags.get(path)
+            objects = cache.get(path, tag, s_dt, e_dt) if kept else None
+            if objects is None:
+                if not tag:
+                    return _search_expanded(cal, s_dt, e_dt, skipped)
+                objects = [o.data or "" for o in cal.search(start=lo, end=hi, event=True, expand=False)]
+                cache.put(path, tag, lo, hi, objects, gen)
+            return _expand(objects, s_dt, e_dt, skipped)
+
+        return read
 
     @_reconnecting
     def find_free_time(
@@ -1860,7 +1982,7 @@ class CalendarService:
         body = q.raw.decode()
         with self._principal() as p:
             client = p.client
-            self._tl.mutated = True
+            self._writing()
             if m["op"] == "create":
                 url = f"{m['calendar_url'].rstrip('/')}/{quote(m['uid'], safe='@')}.ics"
                 resp = client.request(url, "PUT", body, {"Content-Type": "text/calendar; charset=utf-8", "If-None-Match": "*"})
@@ -1938,7 +2060,7 @@ class CalendarService:
             if held and self._hold:
                 return {**self._queue("create", cal=cal, ics=ical, uid=uid, ev=new), "created": False,
                         "conflicts": check["conflicts"], "now": now_iso}
-            self._tl.mutated = True                  # from here on a transport error must not be retried: the PUT may have landed
+            self._writing(cal.url)                   # the PUT may land even when its answer does not arrive
             cal.save_event(ical)
             name = self._cal_name(cal)
             master = self._master(icalendar.Calendar.from_ical(ical))
@@ -2134,7 +2256,8 @@ class CalendarService:
     def _save(self, obj: Any, parsed: icalendar.Calendar, uid: str) -> None:
         """Write the whole stored object back, conditional on the version that was read."""
         obj.data = self._serialize(parsed)
-        self._tl.mutated = True
+        url = getattr(obj, "url", None)
+        self._writing(*([str(url).rsplit("/", 1)[0]] if url else []))
         try:
             # caldav sends If-Match/If-Schedule-Tag-Match from the etag cached when the object was read. SEQUENCE is managed here,
             # and the object is written whole, so caldav must neither bump it again nor go looking for a master by UID (a REPORT
@@ -2251,7 +2374,7 @@ class CalendarService:
             self._refuse_invites(existing=master)
             src_url = str(obj.url)
             dst_url = f"{str(dst.url).rstrip('/')}/{src_url.rstrip('/').rsplit('/', 1)[-1]}"
-            self._tl.mutated = True
+            self._writing(src.url, dst.url)
             resp = obj.client.request(src_url, "MOVE", "", {"Destination": dst_url, "Overwrite": "F"})
             status = int(getattr(resp, "status", 0) or 0)
             if status == 412:
@@ -2311,7 +2434,7 @@ class CalendarService:
             held = self._refuse_invites(existing=self._guests(parsed, master))
             if held and self._hold:
                 return {**self._queue("delete", cal=cal, ics=obj.data, uid=uid, ev=master, obj=obj), "deleted": False}
-            self._tl.mutated = True
+            self._writing(cal.url)
             self._delete_conditional(obj, uid)
             self._uid_cache.pop(uid, None)
             return {"deleted": True, "uid": uid, "summary": summary, "calendar": self._cal_name(cal)}
