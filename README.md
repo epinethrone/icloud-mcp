@@ -323,6 +323,7 @@ A connector that can read your mail and act for you is a prompt-injection target
 | Risk | Default | Setting |
 |---|---|---|
 | Agent sends mail on injected instructions | Sending only **queues** the message for your approval on `/dashboard/approvals` (`/outbox` with `DASHBOARD=false`; locally: saves it to Drafts) | `SEND_REQUIRES_APPROVAL=true` |
+| The HTML version of a mail says something other than the text you read | Both go out. The approval page shows the HTML version too, with its source, and asks for an extra tick | `MAIL_PLAIN_TEXT_ONLY=true` removes the HTML version entirely |
 | Agent emails invitations to strangers | Attendee changes are **blocked** | `ALLOW_CALENDAR_INVITES=false` |
 | Agent invites the wrong people once invites are on | Any address, at most 10 guests | `INVITE_ALLOWLIST`, `MAX_ATTENDEES` |
 | Agent puts a stranger's address on a real contact so a later reply goes there | Allowed, but the address is marked as agent-added in results and on the approval page | `CONTACTS_ALLOW_EMAIL_CHANGES=false` to block it |
