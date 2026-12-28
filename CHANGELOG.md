@@ -5,6 +5,10 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **A forwarded email attachment goes out as the mail it is.** When a message you forward carries an attached email, it is
+  now sent with its original bytes and headers untouched, so signatures such as DKIM still verify; before, it was written
+  in a form no reader could take apart again, and reading it back failed. An attached mail nested more than 20 levels deep
+  is refused with a clear error instead of failing. A mail file you attach yourself still goes out as a file, exactly as given.
 - **A reply to all no longer goes to your own other addresses.** Replies left out only the From address. They now leave out every
   address that is yours: the Apple ID, the mail logins and `OWNER_ADDRESSES`. `name@icloud.com`, `name@me.com` and `name@mac.com`
   count as one person, also for invitations, and `mail_find_correspondent` no longer lists you under another address. One you name
