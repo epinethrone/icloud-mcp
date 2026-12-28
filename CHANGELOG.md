@@ -25,6 +25,8 @@ Update the Mac helper before the server whenever its version changes.
   again. The agent's upload link stays used up, so only the owner adds the next file.
   `FILE_TOKEN_PREFIX` starts every upload link with a name of your choice (`/files/<prefix>.<token>`), so one proxy in
   front of several of these servers can send each upload to the right one by its path.
+  With `DRAFT_WHILE_WAITING` on, changing the draft of such a mail with `mail_update_draft` keeps it waiting, the upload link stays
+  good, and a file that was already added stays in.
 - **Attach a file without copying it through the model.** An attachment can name its source: `drive_path` for a file in iCloud Drive,
   `from_mail` (`folder`, `uid`, `index`, `uidvalidity`) for an attachment of a received mail. It works only while `drive_get_file` or
   `mail_get_attachment` is on, and limits, approval and the log of reads stay the same.

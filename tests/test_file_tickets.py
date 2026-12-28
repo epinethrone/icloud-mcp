@@ -6,8 +6,10 @@ from email import policy
 
 import pytest
 
-from icloud_mcp.mail import PENDING_HEADER, MailError
+from icloud_mcp.mail import ADDED_HEADER, DRAFT, PENDING_HEADER, MailError, pending_files
 from test_dashboard import BASE, SAME, client, csrf, signed_in, web  # noqa: F401  -- web is a fixture
+from test_draft_while_waiting import mail  # noqa: F401  -- a fixture: approval and DRAFT_WHILE_WAITING on
+from test_drafts_and_folders import env  # noqa: F401
 
 PDF = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"
 
@@ -297,3 +299,31 @@ def test_the_access_log_stays_off_so_upload_tokens_are_never_logged():
 
     import icloud_mcp.server as server
     assert "access_log=False" in pathlib.Path(server.__file__).read_text()
+
+
+@pytest.mark.parametrize("added_before", [False, True])
+def test_changing_the_draft_of_a_mail_that_waits_for_a_file_loses_nothing(mail, added_before):  # noqa: F811
+    object.__setattr__(mail.s, "dashboard", True)
+    token = token_of(mail.send(to=["anna@example.org"], subject="Quote", body="Hi", attachments=[{"filename": "Quote-2026.pdf"}]))
+    if added_before:                                    # the draft in Drafts still holds the placeholder
+        mail.add_file(PDF, token=token)
+    r = mail.update_draft(mail.fake.folders["Drafts"][0], subject="Quote for the spring order")
+    if not added_before:
+        assert r["status"] == "queued_waiting_for_files" and [f["filename"] for f in r["files_to_add"]] == ["Quote-2026.pdf"]
+        with pytest.raises(MailError, match="still waits for Quote-2026.pdf"):
+            mail.release(r["outbox_id"])
+        mail.add_file(PDF, token=token)                 # the link the agent already has
+    mail.release(r["outbox_id"])
+    [(msg, _)] = mail.sent
+    [part] = msg.iter_attachments()
+    assert msg["Subject"] == "Quote for the spring order" and part.get_payload(decode=True) == PDF
+    assert not part.get(PENDING_HEADER) and not part.get(ADDED_HEADER)
+
+
+def test_a_draft_from_elsewhere_cannot_bring_a_place_for_a_file(mail):  # noqa: F811
+    raw = (b"From: me@icloud.com\r\nTo: anna@example.org\r\nSubject: Quote\r\nMIME-Version: 1.0\r\n"
+           b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nHi\r\n--B\r\n"
+           b"Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=Quote.pdf\r\n"
+           + PENDING_HEADER.encode() + b": " + b"0" * 64 + b"\r\n\r\n%PDF\r\n--B--\r\n")
+    r = mail.update_draft(mail.fake.add("Drafts", raw, (DRAFT,)), subject="Changed")
+    assert pending_files(email.message_from_bytes(mail.fake.msgs[("Drafts", r["uid"])][0], policy=policy.default)) == []

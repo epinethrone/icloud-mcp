@@ -568,8 +568,9 @@ def add_file(msg: EmailMessage, data: bytes, ctype: str, filename: str, params: 
     msg.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=filename, params=params)
 
 
-def _carry_file(msg: EmailMessage, part: email.message.Message, max_bytes: int | None = None) -> None:
-    """Attach a file of another message as it is there: its bytes, name and type, and the charset without which text is misread."""
+def _carry_file(msg: EmailMessage, part: email.message.Message, max_bytes: int | None = None, marks: bool = False) -> None:
+    """Attach a file of another message as it is there: its bytes, name and type, and the charset without which text is misread.
+    marks: also that it waits for its file, or was added in place of one. Only for a message that waits already."""
     ctype, data = part.get_content_type(), attachment_bytes(part)
     name = part.get_filename() or ("forwarded.eml" if ctype == "message/rfc822" else "attachment")
     if max_bytes is not None and len(data) > max_bytes:
@@ -580,6 +581,9 @@ def _carry_file(msg: EmailMessage, part: email.message.Message, max_bytes: int |
         raise
     except Exception:      # a type the library cannot attach from bytes
         msg.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+    for mark in (PENDING_HEADER, ADDED_HEADER) if marks else ():
+        if part.get(mark):
+            msg.get_payload()[-1][mark] = str(part[mark]).strip()
 
 
 def _placeholder_text(filename: str) -> bytes:
@@ -678,8 +682,9 @@ def build_message(
     in_reply_to: str | None = None,
     references: str | None = None,
     carry: list[email.message.Message] | None = None,
+    carry_marks: bool = False,
 ) -> EmailMessage:
-    """carry: attachments of another message (the draft being changed), taken over as they are."""
+    """carry: attachments of another message (the draft being changed), taken over as they are. carry_marks: see _carry_file."""
     msg = _new_message(sender=sender, to=to, cc=cc, bcc=bcc, subject=subject)
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
@@ -689,7 +694,7 @@ def build_message(
     if html is not None:
         _add_html_alt(msg, html + _sig_html(signature))
     for part in carry or []:
-        _carry_file(msg, part, max_attachment_bytes)
+        _carry_file(msg, part, max_attachment_bytes, carry_marks)
     for att in attachments or []:
         _attach(msg, att, max_attachment_bytes)
     return msg
@@ -2439,7 +2444,8 @@ class MailService:
             return {"status": "queued_waiting_for_files", "sent": False, "outbox_id": q.id, "recipients": q.recipients,
                     "expires_in_seconds": max(0, int(q.expires_at - time.time())) if again else self.s.outbox_ttl,
                     "files_to_add": [{"filename": w["filename"]} for w in waiting],
-                    "owner_link": f"{self.s.public_url}/dashboard/attach/{q.id}", "notice": FILES_NOTICE, **self._summary_of(queued)}
+                    "owner_link": f"{self.s.public_url}/dashboard/attach/{q.id}", **({"draft": q.draft} if q.draft else {}),
+                    "notice": FILES_NOTICE, **self._summary_of(queued)}
         return {"status": "queued_for_owner_approval", "sent": False, "outbox_id": q.id, "recipients": q.recipients,
                 "expires_in_seconds": max(0, int(q.expires_at - time.time())) if again else self.s.outbox_ttl,
                 "approve_at": self.s.approval_link("mail", q.id), **({"already_queued": True} if again else {}),
@@ -3051,6 +3057,12 @@ class MailService:
         of the old, which can no longer be approved."""
         with self.imap() as c:
             folder, old, uv = self._load_draft(c, folder, uid, uidvalidity)
+            waiting = next((q for q in self.outbox.unsettled() if (d := self._draft_of(q))
+                            and (d["folder"], d.get("uidvalidity"), d["uid"]) == (folder, uv, uid)), None)
+            if waiting is not None and self.outbox.is_sending(waiting.id):
+                raise MailError(JUST_DECIDED)
+            # A file added while it waits is in the queue only, not in the draft, so a waiting message's files come from there
+            files = iter_attachment_parts(old if waiting is None else email.message_from_bytes(waiting.raw, policy=policy.default))
             keep = lambda h: parse_addrs(old.get_all(h, []))        # noqa: E731
             to_p = parse_recipients(to, "to") if to is not None else keep("To")
             cc_p = parse_recipients(cc, "cc") if cc is not None else keep("Cc")
@@ -3066,15 +3078,11 @@ class MailService:
             new = build_message(
                 sender=sender, to=to_p, cc=cc_p, bcc=bcc_p, subject=subject if subject is not None else str(old["Subject"] or ""),
                 text=text, html=htm, signature=signature, attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
-                carry=iter_attachment_parts(old) if attachments is None else None,
+                carry=files if attachments is None else None, carry_marks=waiting is not None,
                 in_reply_to=str(old["In-Reply-To"]) if old["In-Reply-To"] else None,
                 references=str(old["References"]) if old["References"] else None,
             )
             self._refuse_html(new)
-            waiting = next((q for q in self.outbox.unsettled() if (d := self._draft_of(q))
-                            and (d["folder"], d.get("uidvalidity"), d["uid"]) == (folder, uv, uid)), None)
-            if waiting is not None and self.outbox.is_sending(waiting.id):
-                raise MailError(JUST_DECIDED)
             if waiting is not None:                 # refused or failed, the old version simply stays waiting with its draft
                 followup = waiting.followup if waiting.draft else None      # else it only named the draft, as the new entry does itself
                 with self._queueing(c):
