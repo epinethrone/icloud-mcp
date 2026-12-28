@@ -16,9 +16,9 @@ FILES = (HEAD + b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nConten
          b"--B\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=question.eml\r\n\r\n" + MAIL
          + b"\r\n--B\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: base64\r\n"
          b"Content-Disposition: attachment; filename=note.txt\r\n\r\n" + base64.b64encode(NOTE) + b"\r\n--B--\r\n")
-# Read as it is, this Cc is one address. Written out and read again, it is two.
-CRAFTED = HEAD + b'Cc: lee@example.org, =?utf-8?q?=3Ckim=40example=2Enet=3E?= \xc3\xa9"\r\n\r\nHi'
-EVERYONE = {"sam@example.com", "lee@example.org", "kim@example.net"}
+# Read as it is, this Cc is the one address "kim@example.net, é lee"@example.org. Written out and read again, it is two.
+CRAFTED = HEAD + b'Cc: "=?utf-8?q?kim=40example=2Enet=2C?= \xc3\xa9" lee@example.org\r\n\r\nHi'
+EVERYONE = {"sam@example.com", "kim@example.net", '"é lee"@example.org'}
 
 
 def parse(raw):
@@ -58,7 +58,7 @@ def test_the_page_names_everyone_a_crafted_draft_goes_to(mail):  # noqa: F811
 
 
 def test_a_message_that_waits_with_other_recipients_than_the_page_named_is_not_sent(mail):  # noqa: F811
-    q = mail.outbox.add(parse(CRAFTED).as_bytes(policy=policy.SMTP), ["sam@example.com", "lee@example.org"])   # as an older version queued it
+    q = mail.outbox.add(parse(CRAFTED).as_bytes(policy=policy.SMTP), ["sam@example.com", '"kim@example.net, é lee"@example.org'])   # as an older version did
     with pytest.raises(MailError, match="did not name"):
         mail.release(q.id)
     assert not mail.sent and [x.id for x in mail.outbox.pending()] == [q.id]
