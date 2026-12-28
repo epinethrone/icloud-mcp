@@ -85,9 +85,15 @@ _WARNINGS: list[tuple[re.Pattern[str], str, Callable[[str], bool]]] = [
 _GATE_FOLD = {0x130: "i", 0x131: "i", 0x17F: "s"}
 
 
+# Variation selectors pick a glyph for the ONE character before them: an emoji, a CJK ideograph, a symbol. After a letter or a space,
+# or after another selector, they draw nothing, and a run of them can spell out a whole hidden message (one byte each).
+_STRAY_SELECTOR = re.compile("(?<=[A-Za-z\\s\ufe00-\ufe0f\U000e0100-\U000e01ef])[\ufe00-\ufe0f]"
+                             "|(?<![\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff])[\U000e0100-\U000e01ef]")
+
+
 def clean(value: str) -> str:
     """The text with invisible steering characters removed. ASCII text cannot hold one (isascii() is O(1) in CPython)."""
-    return value if value.isascii() else _INVISIBLE.sub("", value)
+    return value if value.isascii() else _INVISIBLE.sub("", _STRAY_SELECTOR.sub("", value))
 
 
 def reveal(value: Any) -> Any:
@@ -105,7 +111,32 @@ def reveal(value: Any) -> Any:
 # HTML mail can carry text that never renders: hidden elements, zero-size fonts, HTML comments. A reader does not see it, a model
 # converting the HTML to text does, which is exactly where instructions get hidden. Those parts are removed before conversion;
 # colour tricks (white on white) cannot be judged without rendering and are left in place.
-_HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:\.0+)?(?:px|pt|em|rem|%)?)\s*(?:;|$)", re.I)
+# mso-hide is not in the list: only Outlook obeys it, so other readers do see that text.
+_ZERO = r"0*(?:\.0+)?(?:px|pt|em|rem|%)?"
+_HIDDEN_VALUE = {"display": re.compile(r"none"), "visibility": re.compile(r"hidden|collapse"), "font-size": re.compile(_ZERO),
+                 "opacity": re.compile(_ZERO)}
+_ZERO_SIZE = re.compile(_ZERO)
+_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
+def _hides(style: str) -> bool:
+    """Whether an inline style keeps its element from being drawn. As in a browser, the last declaration of a property wins,
+    unless an earlier one is !important."""
+    if "/*" in style:
+        style = _CSS_COMMENT.sub("", style)
+    rules: dict[str, tuple[str, bool]] = {}
+    for part in style.lower().split(";"):
+        name, colon, value = part.partition(":")
+        if not colon:
+            continue
+        value, bang, _ = value.partition("!")
+        name = name.strip()
+        if name not in rules or bang or not rules[name][1]:
+            rules[name] = (value.strip(), bool(bang))
+    if any(name in rules and rules[name][0] and p.fullmatch(rules[name][0]) for name, p in _HIDDEN_VALUE.items()):
+        return True
+    clipped = any(rules.get(k, ("",))[0].startswith(("hidden", "clip")) for k in ("overflow", "overflow-x", "overflow-y"))
+    return clipped and any(rules.get(k, ("",))[0] and _ZERO_SIZE.fullmatch(rules[k][0]) for k in ("max-height", "height", "max-width", "width"))
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 
 
@@ -113,7 +144,7 @@ def _is_hidden(attrs: list[tuple[str, str | None]]) -> bool:
     for name, value in attrs:
         if name.lower() == "hidden":
             return True
-        if name.lower() == "style" and value and _HIDDEN_STYLE.search(value.replace("\n", " ")):
+        if name.lower() == "style" and value and _hides(value):
             return True
     return False
 

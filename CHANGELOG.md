@@ -90,6 +90,9 @@ Update the Mac helper before the server whenever its version changes.
   **Before upgrading**, check that your switches are true, yes, on or 1, or false, no, off or 0, and that `CALDAV_AUTH`, if you set
   it, is `auto` or `basic`: any other value was read as `auto`, and now stops the server too. New and off by default:
   `APPROVAL_LOCKED=true` refuses to start unless mail approval is on and the dashboard cannot turn it off.
+- **Hardening.** Web pages refuse a request body over 256 KB before reading it; app registrations are limited in size, and a flood of
+  them no longer blocks a new one (the oldest unanswered make room); a result from the Mac helper is dropped from memory once
+  delivered; more ways of hiding text in HTML mail are recognised, and messages spelled in invisible variation selectors are removed.
 - **python-multipart 0.0.37 in the Docker image, for CVE-2026-149228**, about form bodies that take very long to parse. It is fixed
   in 0.0.35, which is now the oldest version pip and uvx install with this server.
 - **A client can hear that you approved or discarded a request.** With the MCP events extension (beta), a client polls for `approval.decided` and gets the `outbox_id`, the kind and the decision, so an agent learns your decision without asking you. Approved does not mean delivered, and a request that expires is not reported. An event never holds a text, subject, name or address. There is nothing to set up, and nothing changes for clients without events.
