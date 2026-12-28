@@ -11,20 +11,21 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from difflib import get_close_matches
 from datetime import datetime
 import tempfile
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Callable, Literal
 
 import pydantic_core
 import uvicorn
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE, TransportSecuritySettings
 from mcp.types import CallToolResult, ContentBlock, ElicitRequest, ElicitRequestURLParams, Icon, InputRequiredResult, TextContent, ToolAnnotations
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
@@ -94,6 +95,7 @@ TzName = Annotated[str | None, _d("IANA timezone for times without an offset, e.
 
 
 class PostalAddress(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     street: str = Field("", description="Street and house number; use a newline for a second line.")
     city: str = ""
     region: str = Field("", description="State, province or region, if the country uses one.")
@@ -104,10 +106,21 @@ class PostalAddress(BaseModel):
     extended: str = Field("", description="Apartment, suite or building, when kept apart from the street.")
 
 
+class MailFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    folder: str
+    uid: int
+    index: int = 0
+    uidvalidity: int | None = None
+
+
 class Attachment(BaseModel):
-    filename: str
+    model_config = ConfigDict(extra="forbid")          # a misspelled field would otherwise send the mail without its file
+    filename: str | None = None
     content_base64: str | None = None
     content_type: str | None = None
+    drive_path: str | None = None
+    from_mail: MailFile | None = None
 
 
 ReminderRepeat = Annotated[str | None, _d("Repeat rule: 'FREQ=WEEKLY;BYDAY=MO', 'FREQ=MONTHLY;BYMONTHDAY=1;COUNT=12', 'FREQ=YEARLY'. DAILY or coarser; needs a due date.")]
@@ -176,8 +189,8 @@ def _alert_args(before: list[int] | None, at: list[str] | None) -> dict[str, str
     return {"alerts_before": ",".join(str(int(m)) for m in (before or [])), "alerts_at": ",".join(at or [])}
 
 
-Attachments = Annotated[list[Attachment] | None, _d("Files to attach (from mail_get_attachment as is; from drive_get_file, name and "
-                                                    "data_base64 go in filename and content_base64). Only a filename: the mail waits for that file.")]
+Attachments = Annotated[list[Attachment] | None, _d("Files to attach, each from one source: drive_path (Drive file), from_mail (a received mail's "
+                                                    "attachment, index as in mail_get_message), or filename + content_base64. Only a filename: the mail waits for that file.")]
 
 
 _tool_timeout = 90.0     # set from TOOL_TIMEOUT_SECONDS in create_server()
@@ -434,8 +447,22 @@ def _addrs(items: list[PostalAddress] | None) -> list[dict[str, Any]] | None:
     return None if items is None else [a.model_dump() for a in items]
 
 
-def _atts(items: list[Attachment] | None) -> list[dict[str, Any]] | None:
-    return [a.model_dump() for a in items] if items else None
+def _atts(items: list[Attachment] | None, fetch: Callable[[Attachment], dict[str, Any]] | None = None) -> list[dict[str, Any]] | None:
+    """The attachments as the mail service takes them. One named by reference (drive_path, from_mail) is read here by `fetch`, so
+    its bytes never pass through the model; from then on it is an ordinary file, with the same limits and approval page."""
+    out = []
+    for a in items or []:
+        sources = [k for k in ("content_base64", "drive_path", "from_mail") if getattr(a, k) is not None]
+        if len(sources) > 1:
+            raise ToolError(f"An attachment takes one source, not {' and '.join(sources)}. Nothing was sent or saved.")
+        d = a.model_dump(include={"filename", "content_base64", "content_type"})
+        if fetch is not None and sources and sources[0] != "content_base64":
+            got = fetch(a)
+            d = {k: d[k] or got.get(k) for k in d}
+        if not d["filename"]:
+            raise ToolError("An attachment needs a filename (or a drive_path or from_mail source, which has its own).")
+        out.append(d)
+    return out or None
 
 
 def _register_prompts(mcp: MCPServer, s: Settings) -> None:
@@ -565,6 +592,30 @@ def _protects_notes(s: Settings, *paths: str | None) -> None:
                               "never change. Ask the owner to edit it themselves.")
 
 
+class StrictServer(MCPServer):
+    """MCPServer that refuses a call it does not fully understand. The SDK drops arguments a tool does not have, so a wrong name
+    changed the meaning of a call without an error: an `occurrence` that was ignored edited or deleted the whole series."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        tool = self._tool_manager.get_tool(name)
+        if tool is None:
+            names = [t.name for t in self._tool_manager.list_tools()]
+            near = [RENAMED[name]] if RENAMED.get(name) in names else get_close_matches(name, names, 3, 0.6)
+            raise ToolError(f"Unknown tool: {clean(name)[:80]}." + (f" Did you mean {' or '.join(near)}?" if near else " It may be switched off on this server."))
+        known = {f.alias or n for n, f in tool.fn_metadata.arg_model.model_fields.items()}
+        extra = [k for k in arguments or {} if k not in known]
+        if extra:
+            hints = [f"'{clean(k)[:60]}'" + (f" (did you mean '{m[0]}'?)" if (m := _near_argument(k, known)) else "") for k in extra[:5]]
+            raise ToolError(f"{name} does not take {', '.join(hints)}. Nothing was done. It takes: {', '.join(sorted(known)) or 'no arguments'}.")
+        return await super().call_tool(name, arguments, context)
+
+
+def _near_argument(name: str, known: set[str]) -> list[str]:
+    low = name.lower()
+    part = sorted((k for k in known if len(low) > 2 and (k.startswith(low + "_") or k.endswith("_" + low) or low.endswith("_" + k))), key=len)
+    return part or get_close_matches(low, sorted(known), 1, 0.6)
+
+
 def create_server(s: Settings) -> tuple[MCPServer, OwnerOAuthProvider | None]:
     """The MCP server with its tools. In local mode (stdio) there is no OAuth provider and no web pages: the desktop client that
     starts the process is the only one talking to it."""
@@ -580,7 +631,7 @@ def create_server(s: Settings) -> tuple[MCPServer, OwnerOAuthProvider | None]:
     _error_ids = (s.username, s.email_address, s.imap_username, s.smtp_username, s.caldav_username, s.carddav_username)
     _audit, _audit_provider = None, None
     if s.local_mode:
-        mcp = MCPServer("iCloud", instructions=build_instructions(s))
+        mcp = StrictServer("iCloud", instructions=build_instructions(s))
         _register_tools(mcp, s)
         apply_tool_filter(mcp, s.tools)
         _finish(mcp, s)
@@ -603,7 +654,7 @@ def create_server(s: Settings) -> tuple[MCPServer, OwnerOAuthProvider | None]:
     have = {name for name in ("favicon.ico", "icon-180.png", "icon-32.png", "icon-192.png", "icon-512.png") if (_STATIC / name).is_file()}
     icons = ([Icon(src=f"{s.public_url}/icon.png", mime_type="image/png", sizes=["180x180"])] if "icon-180.png" in have else []) + \
             ([Icon(src=f"{s.public_url}/icon-32.png", mime_type="image/png", sizes=["32x32"])] if "icon-32.png" in have else [])
-    mcp = MCPServer("iCloud", instructions=build_instructions(s), auth_server_provider=provider, auth=auth,
+    mcp = StrictServer("iCloud", instructions=build_instructions(s), auth_server_provider=provider, auth=auth,
                     website_url=s.public_url, icons=icons or None)
     register_routes(mcp, provider, s)
 
@@ -778,6 +829,38 @@ def _timed(check, secrets: tuple[str, ...] = ()) -> dict[str, Any]:
         return {"ok": False, "ms": int((_time.monotonic() - t0) * 1000), "error": redact_error(f"{type(e).__name__}: {e}", secrets)}
 
 
+def _file_fetcher(mcp: MCPServer, s: Settings, mail: MailService) -> Callable[[Attachment], dict[str, Any]]:
+    """Reads an attachment named by reference. It can reach only what the matching tool can: with that tool off (its area, or
+    TOOLS), the reference is refused, and each read, also one that fails, gets the line in the log of reads that the tool itself would."""
+
+    def logged(tool: str, where: dict[str, Any], read: Callable[[], Any]) -> Any:
+        seen = len((callctx.current() or {}).get("subjects", []))
+        try:
+            got = read()
+        except Exception as e:
+            _audit_read(tool, where, False, redact_error(str(e), _error_secrets + _error_ids), [])
+            raise
+        _audit_read(tool, where, True, "", (callctx.current() or {}).get("subjects", [])[seen:])
+        return got
+
+    def fetch(a: Attachment) -> dict[str, Any]:
+        source, tool = ("drive_path", "drive_get_file") if a.drive_path is not None else ("from_mail", "mail_get_attachment")
+        if mcp._tool_manager.get_tool(tool) is None:
+            raise ToolError(f"{source} is not available: {tool} is off on this server. Nothing was sent or saved.")
+        if a.from_mail is not None:
+            m = a.from_mail
+            return logged(tool, {"folder": m.folder, "uid": m.uid, "index": m.index},
+                          lambda: mail.attachment_file(m.folder, m.uid, m.index, uidvalidity=m.uidvalidity))
+        raw = logged(tool, {"path": a.drive_path}, lambda: mcp._icloud_bridge.call(
+            "drive_get_file", {"path": a.drive_path, "max_bytes": min(s.max_attachment_bytes, 7340032)}))
+        if not isinstance(raw, dict) or not isinstance(raw.get("data_base64"), str):
+            why = raw.get("message") if isinstance(raw, dict) else None
+            raise ToolError(f"'{a.drive_path}' could not be attached yet: {why or 'the Mac sent no file'}. Nothing was sent or saved; try again in a minute.")
+        return {"filename": raw.get("name"), "content_type": raw.get("mime_type"), "content_base64": raw["data_base64"]}
+
+    return fetch
+
+
 def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | None = None) -> None:
     # No outputSchema and no structuredContent: _guard hands the SDK one compact JSON text, so a result crosses the wire once
     # instead of as indented text plus a structured copy (and a list no longer becomes one text block per item).
@@ -792,6 +875,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
     # ------------------------------------------------------------------ mail
     if s.enable_mail:
         mail = MailService(s)
+        _fetch_file = _file_fetcher(mcp, s, mail)
         health["mail"] = mail.health
         warm["mail"] = mail.prewarm                               # the pooled logins, the folder list and the special folders
         pools["mail"] = lambda: {"warm": bool(mail._pool), "imap_kept": len(mail._pool), "imap_pool_size": s.imap_pool_size,
@@ -1017,7 +1101,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                                 uidvalidity: UidValidity = None) -> dict[str, Any]:
             """Fetch the contents of one attachment of a message by its index, as text for text-like files or as base64 otherwise.
 
-            Use when: the owner needs what is inside an attached file. Not for listing attachments (use mail_get_message), for booking data in .ics files (use mail_extract_bookings) or for passing a file on (use mail_forward_message).
+            Use when: the owner needs what is inside an attached file. Not for listing attachments (use mail_get_message), for booking data in .ics files (use mail_extract_bookings) or for passing a file on (use mail_forward_message, or from_mail in the attachments of a new mail).
             Parameters: index is 0-based, from the attachments list of mail_get_message for the same folder and uid; inline images count. Pass uidvalidity from that result (omitting it skips the renumbering check).
             Behavior:
             - Read-only; fetches only that part where the structure allows, and marks nothing read.
@@ -1066,7 +1150,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - a full approval queue: do not retry; tell the owner.
                 - an SMTP failure: if the error says it may have gone out, ask the owner before sending again."""
                 return mail.send(to=to, subject=subject, body=body, body_html=body_html, cc=cc, bcc=bcc,
-                                 attachments=_atts(attachments), draft=draft, from_address=from_address)
+                                 attachments=_atts(attachments, _fetch_file), draft=draft, from_address=from_address)
 
             @tool(annotations=_WRITE)
             @_guard
@@ -1104,7 +1188,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - 'Could not determine a recipient': pass to.
                 - the recipient and SMTP errors of mail_send_message."""
                 return mail.reply(folder, uid, body, body_html=body_html, reply_all=reply_all, quote=quote_original,
-                                  to=to, cc=cc, bcc=bcc, attachments=_atts(attachments), draft=draft, uidvalidity=uidvalidity)
+                                  to=to, cc=cc, bcc=bcc, attachments=_atts(attachments, _fetch_file), draft=draft, uidvalidity=uidvalidity)
 
             @tool(annotations=_WRITE)
             @_guard
@@ -1307,7 +1391,7 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
                 - 'No message with uid' or out-of-date uids: search Drafts again.
                 - 'is not a saved draft', an unusable address, or an oversized attachment."""
                 return mail.update_draft(uid, folder=folder, uidvalidity=uidvalidity, to=to, cc=cc, bcc=bcc, subject=subject,
-                                         body=body, body_html=body_html, attachments=_atts(attachments), from_address=from_address)
+                                         body=body, body_html=body_html, attachments=_atts(attachments, _fetch_file), from_address=from_address)
 
             @tool(annotations=_WRITE)
             @_guard
@@ -3644,9 +3728,9 @@ def _register_tools(mcp: MCPServer, s: Settings, provider: OwnerOAuthProvider | 
             @tool(annotations=_READ)
             @_guard(lane="mac")
             def drive_get_file(path: Annotated[str, _d(_DRIVE_PATH)]) -> dict[str, Any]:
-                """Get the raw bytes of one file in the owner's iCloud Drive, base64-encoded, so it can be attached to an email; it does not extract text.
+                """Get the raw bytes of one file in the owner's iCloud Drive, base64-encoded; it does not extract text.
 
-                Use when: the user wants a Drive file sent: pass name and data_base64 as filename and content_base64 in the attachments of mail_send_message or mail_reply_to_message. Not for reading what a file says (use drive_read_file) or for folders (use drive_list_folder).
+                Use when: you need the bytes yourself. Not for mailing a file (pass its path as drive_path in the attachments of mail_send_message or mail_reply_to_message), for reading what a file says (use drive_read_file) or for folders (use drive_list_folder).
                 Parameters: path must name a single file (type 'file').
                 - Source: an item path from drive_search_files or drive_search_content, or a drive_list_folder path + '/' + name.
                 - Format: relative to the Drive root with '/' between parts, such as 'Documents/Tax/receipt.pdf'; not a Mac path or URL. Leading and trailing '/', empty and '.' parts are ignored and '\\' counts as '/'. At most 1,000 characters.
@@ -3814,6 +3898,8 @@ def build_app(s: Settings, mcp: MCPServer):
         host=s.host,
         stateless_http=s.stateless_http,
         json_response=s.json_response,          # one plain JSON body per call: no tool here streams progress mid-call
+        # The SDK's 4 MB would refuse a file of MAX_ATTACHMENT_BYTES: base64 makes it a third larger. Only signed-in apps get here.
+        max_request_body_size=max(DEFAULT_MAX_REQUEST_BODY_SIZE, s.max_attachment_bytes * 4 // 3 + 1024 * 1024),
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=[s.public_host, "localhost:*", "127.0.0.1:*", *extra_hosts],
