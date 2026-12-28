@@ -20,6 +20,11 @@ Update the Mac helper before the server whenever its version changes.
   now sent with its original bytes and headers untouched, so signatures such as DKIM still verify; before, it was written
   in a form no reader could take apart again, and reading it back failed. An attached mail nested more than 20 levels deep
   is refused with a clear error instead of failing. A mail file you attach yourself still goes out as a file, exactly as given.
+- **Changing a draft keeps the emails attached to it.** `mail_update_draft` left an attached email empty when it changed anything else
+  in the draft. It now stays byte for byte, and a text file keeps its character set, also when it is forwarded.
+- **The approval page names everyone a message goes to.** A crafted address header in a saved draft could read differently once the
+  message was stored, so approving it also sent it to an address the page had not shown. The recipients now come from the stored
+  message, and one that waits with other recipients than the page named is not sent.
 - **A reply to all no longer goes to your own other addresses.** Replies left out only the From address. They now leave out every
   address that is yours: the Apple ID, the mail logins and `OWNER_ADDRESSES`. `name@icloud.com`, `name@me.com` and `name@mac.com`
   count as one person, also for invitations, and `mail_find_correspondent` no longer lists you under another address. One you name
