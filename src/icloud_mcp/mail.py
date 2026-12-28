@@ -545,7 +545,7 @@ def _attach(msg: EmailMessage, att: dict[str, Any], max_bytes: int) -> None:
     msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename, params=params)
 
 
-def add_file(msg: EmailMessage, data: bytes, ctype: str, filename: str) -> None:
+def add_file(msg: EmailMessage, data: bytes, ctype: str, filename: str, params: dict[str, str] | None = None) -> None:
     """Attach a file's bytes as `ctype`. A message/rfc822 file (an .eml) is attached as the mail it is: RFC 2046 does not allow
     base64 for message/*, and add_attachment would write it so, which no reader can take apart again. It goes out as its
     original bytes, headers untouched, so signatures over them still verify. Any other message/* type, and a
@@ -565,7 +565,21 @@ def add_file(msg: EmailMessage, data: bytes, ctype: str, filename: str) -> None:
                 msg.make_mixed()
             msg.attach(_RawMessagePart(data, filename))
             return
-    msg.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=filename)
+    msg.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=filename, params=params)
+
+
+def _carry_file(msg: EmailMessage, part: email.message.Message, max_bytes: int | None = None) -> None:
+    """Attach a file of another message as it is there: its bytes, name and type, and the charset without which text is misread."""
+    ctype, data = part.get_content_type(), attachment_bytes(part)
+    name = part.get_filename() or ("forwarded.eml" if ctype == "message/rfc822" else "attachment")
+    if max_bytes is not None and len(data) > max_bytes:
+        raise MailError(f"Attachment '{name}' is {len(data)} bytes; the limit is {max_bytes} (MAX_ATTACHMENT_BYTES). Send a smaller file.")
+    try:
+        add_file(msg, data, ctype, name, {k.lower(): v for k, v in _FILE_PARAMETER.findall(str(part.get("Content-Type", "")))})
+    except MailError:      # a refusal the caller must hear about, such as a mail nested too deeply
+        raise
+    except Exception:      # a type the library cannot attach from bytes
+        msg.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
 
 
 def _placeholder_text(filename: str) -> bytes:
@@ -663,7 +677,9 @@ def build_message(
     max_attachment_bytes: int = 5 * 1024 * 1024,
     in_reply_to: str | None = None,
     references: str | None = None,
+    carry: list[email.message.Message] | None = None,
 ) -> EmailMessage:
+    """carry: attachments of another message (the draft being changed), taken over as they are."""
     msg = _new_message(sender=sender, to=to, cc=cc, bcc=bcc, subject=subject)
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
@@ -672,6 +688,8 @@ def build_message(
     _set_text(msg, text + _sig_text(signature))
     if html is not None:
         _add_html_alt(msg, html + _sig_html(signature))
+    for part in carry or []:
+        _carry_file(msg, part, max_attachment_bytes)
     for att in attachments or []:
         _attach(msg, att, max_attachment_bytes)
     return msg
@@ -796,18 +814,7 @@ def build_forward(
         )
     if include_attachments:
         for part in iter_attachment_parts(original):
-            data = attachment_bytes(part)
-            ctype = part.get_content_type()
-            maintype, _, subtype = ctype.partition("/")
-            name = part.get_filename() or ("forwarded.eml" if ctype == "message/rfc822" else "attachment")
-            if maintype == "multipart":       # a leaf without the structure it claims: a file, as in _attach
-                maintype, subtype = "application", "octet-stream"
-            try:
-                add_file(msg, data, ctype, name)
-            except MailError:  # a refusal the caller must hear about, such as a mail nested too deeply
-                raise
-            except Exception:  # a type the library cannot attach from bytes
-                msg.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+            _carry_file(msg, part)
     for att in attachments or []:
         _attach(msg, att, max_attachment_bytes)
     return msg
@@ -2395,14 +2402,15 @@ class MailService:
         on c or on a connection of its own, or one made from a saved draft, which was read on c."""
         if not self.s.allow_send:
             raise MailError("Sending is disabled on this server (ALLOW_SEND=false). Use draft=true to save a draft instead.")
-        recipients = self._check_recipients(msg)
+        raw = msg.as_bytes(policy=policy.SMTP)
+        # from the stored bytes, as release() reads them: a header can read differently once written out, and the page must name everyone
+        recipients = self._check_recipients(email.message_from_bytes(raw, policy=policy.default))
         saved = (followup or {}).get("action") == "trash"                   # it was made from a saved draft
         if self.s.draft_while_waiting and not saved:
             with contextlib.nullcontext(c) if c is not None else self.imap() as conn, self._queueing(conn):
                 return self._queue_with_draft(conn, msg, recipients, followup)
         asked = time.time()
         try:
-            raw = msg.as_bytes(policy=policy.SMTP)
             q = self.outbox.add(raw, recipients, followup, key=key, sent_mark=self._sent_mark(c) if saved else None)
         except OutboxFull as e:
             raise MailError(str(e)) from e
@@ -2732,6 +2740,8 @@ class MailService:
                     del p[ADDED_HEADER]
                 raw = msg.as_bytes(policy=policy.SMTP)
             recipients = self._check_recipients(msg)  # current allowlist / cap, not the ones at queue time
+            if set(recipients) != set(q.recipients):
+                raise MailError("Not sent: it would also go to someone the approval page did not name. Discard it and write it again.")
             with self.imap() as c:
                 draft = self._draft_of(q)
                 before = (lambda: self._check_not_sent(c, q, draft, warned)) if draft else None
@@ -3034,16 +3044,13 @@ class MailService:
                 text, htm, signature = old_text or (html_to_text(old_html) if old_html else ""), None if self.s.plain_text_only else old_html, ""
             else:
                 text, htm, signature = (body if body is not None else ""), body_html, self.s.signature
-            if attachments is None:
-                attachments = [{"filename": p.get_filename() or "attachment", "content_type": p.get_content_type(),
-                                "content_base64": base64.b64encode(p.get_payload(decode=True) or b"").decode()}
-                               for p in iter_attachment_parts(old)]
             was = [a.lower() for _, a in keep("From")]
             sender = self._chosen_sender(from_address) or (
                 (self.s.display_name, self.senders[was[0]]) if len(was) == 1 and was[0] in self.senders else self.sender)
             new = build_message(
                 sender=sender, to=to_p, cc=cc_p, bcc=bcc_p, subject=subject if subject is not None else str(old["Subject"] or ""),
                 text=text, html=htm, signature=signature, attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
+                carry=iter_attachment_parts(old) if attachments is None else None,
                 in_reply_to=str(old["In-Reply-To"]) if old["In-Reply-To"] else None,
                 references=str(old["References"]) if old["References"] else None,
             )
