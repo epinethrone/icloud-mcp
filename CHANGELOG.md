@@ -5,6 +5,9 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **A tool refuses an argument it does not have** and names the nearest one, instead of ignoring it. `calendar_update_event` with a
+  misspelled `occurrence_start` changed the whole series, and `mail_send_message` with `is_draft` sent the mail. The same goes for
+  the fields of a postal address. An app that sent extra arguments without noticing now gets an error.
 - **`MAIL_PLAIN_TEXT_ONLY` (off by default) keeps HTML out of outgoing mail and drafts**, so there is only one text to approve. HTML from
   an agent is refused, an HTML message is forwarded as text, and changing a draft that has HTML leaves only its text. A message with
   HTML that was queued before you turned it on is not sent. An HTML file that is attached still goes out as a file. Also, with or
