@@ -162,9 +162,16 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
         return
     login = _login_form
 
-    def _discard(kind: str, item_id: str) -> None:
-        mail.discard(item_id) if kind == "mail" else outboxes[kind].claim(item_id)
+    def _discard(kind: str, item_id: str) -> bool:
+        """False when it was no longer waiting: another tab was faster."""
+        return mail.discard(item_id) is not None if kind == "mail" else outboxes[kind].claim(item_id) is not None
     key = secrets.token_bytes(32)  # per-process: buttons issued before a restart simply stop working
+    events = getattr(mcp, "_icloud_events", None)
+
+    def _decided(kind: str, item_id: str, decision: str) -> None:
+        if events is not None:
+            events.record(item_id, kind, decision)
+
     outboxes = {k: o for k, o in (("mail", mail.outbox if mail is not None else None), ("imessage", imessage_outbox)) if o is not None}
 
     def _tok(kind: str, item_id: str, sha: str, action: str, exp: int) -> str:
@@ -297,7 +304,8 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
                              '<p><a href="/outbox">Back</a></p></div>', 403)
             def claim_all() -> None:
                 for x in shown:
-                    _discard(kind, x.id)
+                    if _discard(kind, x.id):
+                        _decided(kind, x.id, "discarded")
             await asyncio.to_thread(claim_all)
             log.info("Owner discarded all %d queued %s messages", len(shown), kind)
             if audit is not None:
@@ -313,7 +321,8 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
             return _page("Outgoing message approval", '<div class="card"><p class="err">Invalid request. Re-enter the owner password.</p>'
                          '<p><a href="/outbox">Back</a></p></div>', 403)
         if action == "discard":
-            await asyncio.to_thread(_discard, kind, q.id)
+            if await asyncio.to_thread(_discard, kind, q.id):
+                _decided(kind, q.id, "discarded")
             log.info("Owner discarded queued message %s", q.id)
             if audit is not None:
                 audit.record("approval.discarded", actor="owner", via="password (/outbox)", summary=f"Discarded a queued {kind} message", kind=kind)
@@ -329,9 +338,12 @@ def register_outbox_routes(mcp: Any, provider: OwnerOAuthProvider, settings: Set
                       else await asyncio.to_thread(mail.release, q.id, warned=warned))
         except Exception as e:  # noqa: BLE001  -- release() re-queues unless the message may have gone out or its draft was dealt with, so the owner can retry or discard
             log.warning("Release of %s failed: %s", q.id, e)
+            if getattr(e, "left_queue", False) or isinstance(e, (SendUnknown, DraftGone)):   # approved, and no longer queued
+                _decided(kind, q.id, "approved")
             lead = {SendUnknown: "", DraftGone: "Not sent: "}.get(type(e), "Not sent (still queued): ")
             return await asyncio.to_thread(_queue_page, f'<p class="err">{lead}{html.escape(str(e))}</p>')
         log.info("Owner approved queued %s %s", kind, q.id)
+        _decided(kind, q.id, "approved")
         if audit is not None:
             audit.record("approval.sent", actor="owner", via="password (/outbox)", summary=f"Approved a queued {kind} message", kind=kind,
                          recipients=list(result.get("recipients") or [result.get("to")] if isinstance(result, dict) else []))

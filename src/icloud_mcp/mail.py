@@ -10,16 +10,21 @@ Two layers:
 from __future__ import annotations
 
 import base64
+import binascii
 import contextlib
 import email
 import errno
 import functools
+import hashlib
+import hmac
 import html as html_lib
 import imaplib
 import json
 import logging
 import mimetypes
+import quopri
 import re
+import secrets
 import smtplib
 import ssl
 import threading
@@ -77,6 +82,14 @@ JUST_DECIDED = ("The owner has just approved or discarded that message, so it wa
                 "unless they ask.")
 MAYBE_SENT = ("The mail server gave no clear answer while this was being sent, so it may or may not have gone out. It is off the queue, so it cannot "
               "go out twice from here. Check with the recipient before you send it again.")
+FILES_NOTICE = (
+    "NOT SENT. This message waits for the files in 'files_to_add' and then for the owner's approval. If you can reach a file "
+    "(a shell, a script, an HTTP client), send its raw bytes with an HTTP PUT to its upload_url, for example "
+    "curl -T Quote.pdf '<upload_url>'. Otherwise give the owner 'owner_link': they add the file there and approve the message. "
+    "An upload_url is a password for that one file: never put it anywhere else."
+)
+PENDING_HEADER = "X-Icloud-Mcp-Pending-File"   # on a placeholder part: the sha256 of its upload token; never leaves the server
+ADDED_HEADER = "X-Icloud-Mcp-Added-File"       # on a file that filled a placeholder: the name asked for; removed before sending
 OWNER_DRAFT_NOTICE = (
     "NOT SENT. Owner approval is on, so this message was saved to the Drafts folder instead of being sent. Tell the owner it is "
     "waiting in Drafts; they review it and press Send in Mail themselves. You cannot send it for them."
@@ -371,12 +384,77 @@ def has_html(msg: EmailMessage) -> bool:
             or any(p.get_content_type() == "text/html" for p in unshown_text_parts(msg)))
 
 
+# Rendering a parsed attached mail back to bytes as it arrived: refold_source="none" keeps its header folding and
+# encoded-words instead of refolding and re-encoding them, which would break DKIM/ARC signatures over those headers.
+# The parser has already normalised the spacing after each header colon, so that much cannot be recovered here;
+# add_file below never re-renders the mail it attaches, so the bytes it is given go out unchanged.
+_AS_RECEIVED = policy.SMTP.clone(refold_source="none")
+
+# How deep a message may nest (multipart in multipart, an attached mail in an attached mail) before it is refused.
+# Rendering and re-reading recurse per level, so unbounded nesting ends in RecursionError; real forwarded mail
+# nests a handful of levels.
+MAX_MESSAGE_NESTING = 20
+
+
+def _nesting_depth(msg: email.message.Message) -> int:
+    """The deepest container nesting in a parsed message, counted without recursing."""
+    deepest, stack = 0, [(msg, 1)]
+    while stack:
+        part, depth = stack.pop()
+        deepest = max(deepest, depth)
+        if isinstance(part.get_payload(), list):
+            stack.extend((child, depth + 1) for child in part.get_payload())
+    return deepest
+
+
+def _check_nesting(depth: int, filename: str) -> None:
+    if depth > MAX_MESSAGE_NESTING:
+        raise MailError(f"Attachment '{filename}' nests messages more than {MAX_MESSAGE_NESTING} levels deep, so it cannot be "
+                        "sent as an attached message. Forward without attachments, or attach it as a file instead.")
+
+
+class _RawMessagePart(EmailMessage):
+    """A message/rfc822 part that keeps the attached mail as its original bytes, so it goes out exactly as it
+    arrived: parsing and re-rendering it would refold its headers and re-encode its encoded-words, breaking
+    DKIM/ARC signatures over them. The generator calls a part's own _write_headers when it defines one and then
+    appends the rendered body, which is empty here (the payload is an empty string), so the hook writes the part
+    headers, the blank line and the original bytes."""
+
+    def __init__(self, raw: bytes, filename: str) -> None:
+        super().__init__()
+        self._raw_message = raw
+        self["Content-Type"] = "message/rfc822"
+        self["Content-Transfer-Encoding"] = "8bit" if any(b > 127 for b in raw) else "7bit"
+        self.add_header("Content-Disposition", "attachment", filename=_CONTROL.sub("", filename) or "forwarded.eml")
+        self.set_payload("")
+
+    def _write_headers(self, generator: Any) -> None:
+        head = "".join(generator.policy.fold(name, value) for name, value in self.raw_items()) + generator.policy.linesep
+        generator.write(head + self._raw_message.decode("ascii", "surrogateescape"))
+
+
 def attachment_bytes(part: email.message.Message) -> bytes:
     if part.get_content_type() == "message/rfc822":
+        if isinstance(getattr(part, "_raw_message", None), bytes):   # attached by add_file, not yet written out
+            return part._raw_message
         inner = part.get_payload()
-        if inner:
-            return inner[0].as_bytes()
-        return b""
+        if isinstance(inner, list) and inner and isinstance(inner[0], email.message.Message):
+            _check_nesting(_nesting_depth(inner[0]), part.get_filename() or "forwarded.eml")
+            try:
+                body = inner[0].as_bytes(policy=_AS_RECEIVED)
+            except RecursionError:      # rendering recurses per level; the depth check above should have caught it first
+                raise MailError(f"Attachment '{part.get_filename() or 'forwarded.eml'}' nests messages too deeply to send.") from None
+        else:
+            body = inner.encode("utf-8", "surrogateescape") if isinstance(inner, str) else b""
+        cte = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
+        try:                 # another program may have encoded it, which RFC 2046 forbids for message/*: its bytes as meant
+            if cte == "base64":
+                return base64.b64decode(body, validate=False)
+            if cte == "quoted-printable":
+                return quopri.decodestring(body)
+        except (ValueError, binascii.Error):
+            return body
+        return body
     return part.get_payload(decode=True) or b""
 
 
@@ -440,6 +518,12 @@ _FILE_PARAMETER = re.compile(r";\s*(charset|method)\s*=\s*\"?([a-z0-9][a-z0-9_.:
 
 def _attach(msg: EmailMessage, att: dict[str, Any], max_bytes: int) -> None:
     filename = att.get("filename") or "attachment"
+    if att.get("_pending"):                        # a file the owner or an upload adds later (Mail._prepare_uploads)
+        msg.add_attachment(_placeholder_text(filename), maintype="application", subtype="x-icloud-mcp-pending", filename=filename)
+        msg.get_payload()[-1][PENDING_HEADER] = att["_pending"]
+        return
+    if att.get("content_base64") is None:
+        raise MailError(f"Attachment '{filename}' has no content_base64. Pass the file's bytes base64-encoded.")
     encoded = att.get("content_base64")
     if not isinstance(encoded, str):
         raise MailError(f"Attachment '{filename}': content_base64 is missing or not text. Pass the file's bytes base64-encoded.")
@@ -459,6 +543,52 @@ def _attach(msg: EmailMessage, att: dict[str, Any], max_bytes: int) -> None:
         ctype, params = "application/octet-stream", {}
     maintype, _, subtype = ctype.partition("/")
     msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename, params=params)
+
+
+def add_file(msg: EmailMessage, data: bytes, ctype: str, filename: str) -> None:
+    """Attach a file's bytes as `ctype`. A message/rfc822 file (an .eml) is attached as the mail it is: RFC 2046 does not allow
+    base64 for message/*, and add_attachment would write it so, which no reader can take apart again. It goes out as its
+    original bytes, headers untouched, so signatures over them still verify. Any other message/* type, and a
+    multipart/* leaf without the structure it claims, goes out as application/octet-stream: a file is never a
+    container. A mail nested too deeply is refused with MailError instead of recursing without bound when it is
+    written out or read back."""
+    maintype, _, subtype = ctype.lower().partition("/")
+    if maintype in ("message", "multipart"):
+        if maintype == "multipart" or subtype != "rfc822":
+            maintype, subtype = "application", "octet-stream"
+        else:
+            try:    # parsed only to bound the nesting; the bytes themselves are attached as they are
+                _check_nesting(_nesting_depth(email.message_from_bytes(data, policy=policy.default)), filename)
+            except RecursionError:
+                _check_nesting(MAX_MESSAGE_NESTING + 1, filename)
+            if msg.get_content_type() != "multipart/mixed":
+                msg.make_mixed()
+            msg.attach(_RawMessagePart(data, filename))
+            return
+    msg.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=filename)
+
+
+def _placeholder_text(filename: str) -> bytes:
+    return f"{filename} is added before this message is sent.".encode()
+
+
+def pending_files(msg: EmailMessage) -> list[dict[str, Any]]:
+    """The placeholders still waiting for their file, with their attachment index. Only parts this server built carry the
+    header (an attached message is a leaf and is not looked into), so mail from outside cannot fake one."""
+    return [{"index": i, "filename": p.get_filename() or "attachment"}
+            for i, p in enumerate(iter_attachment_parts(msg)) if p.get(PENDING_HEADER)]
+
+
+def added_files(msg: EmailMessage) -> list[dict[str, Any]]:
+    """The files that filled a placeholder (the owner's or an upload): the owner can still replace or remove them."""
+    return [{"index": i, "filename": p.get_filename() or "attachment", "asked": str(p.get(ADDED_HEADER))}
+            for i, p in enumerate(iter_attachment_parts(msg)) if p.get(ADDED_HEADER)]
+
+
+def safe_filename(name: str | None) -> str:
+    """A file name as a browser or an upload gave it, without folders, control characters or a hidden-file dot."""
+    name = re.sub(r"[\x00-\x1f\x7f]", "", (name or "").replace("\\", "/").rsplit("/", 1)[-1]).strip().lstrip(".")
+    return name[:200]
 
 
 def _sig_text(signature: str) -> str:
@@ -673,8 +803,10 @@ def build_forward(
             if maintype == "multipart":       # a leaf without the structure it claims: a file, as in _attach
                 maintype, subtype = "application", "octet-stream"
             try:
-                msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
-            except Exception:  # some types (message/*) can't be attached from bytes
+                add_file(msg, data, ctype, name)
+            except MailError:  # a refusal the caller must hear about, such as a mail nested too deeply
+                raise
+            except Exception:  # a type the library cannot attach from bytes
                 msg.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
     for att in attachments or []:
         _attach(msg, att, max_attachment_bytes)
@@ -2209,10 +2341,13 @@ class MailService:
         if waiting and now - self._looked_at >= max(LOOK_SECONDS, (time.time() - max(waiting)) / 10):
             self.drop_dealt_with()
 
-    def discard(self, item_id: str) -> str:
-        """Drop a waiting message; its copy in Drafts goes to Trash. Returns a note for the owner, or ''."""
+    def discard(self, item_id: str) -> str | None:
+        """Drop a waiting message; its copy in Drafts goes to Trash. Returns a note for the owner (maybe ''), or None when
+        it was no longer waiting."""
         q = self.outbox.claim(item_id)
-        if q is None or q.draft is None:
+        if q is None:
+            return None
+        if q.draft is None:
             return ""
         try:
             with self.imap() as c:
@@ -2275,6 +2410,12 @@ class MailService:
         return self._queued_result(q, email.message_from_bytes(q.raw, policy=policy.default) if again else msg, again)
 
     def _queued_result(self, q: QueuedMessage, queued: EmailMessage, again: bool = False) -> dict[str, Any]:
+        waiting = pending_files(queued)
+        if waiting:
+            return {"status": "queued_waiting_for_files", "sent": False, "outbox_id": q.id, "recipients": q.recipients,
+                    "expires_in_seconds": max(0, int(q.expires_at - time.time())) if again else self.s.outbox_ttl,
+                    "files_to_add": [{"filename": w["filename"]} for w in waiting],
+                    "owner_link": f"{self.s.public_url}/dashboard/attach/{q.id}", "notice": FILES_NOTICE, **self._summary_of(queued)}
         return {"status": "queued_for_owner_approval", "sent": False, "outbox_id": q.id, "recipients": q.recipients,
                 "expires_in_seconds": max(0, int(q.expires_at - time.time())) if again else self.s.outbox_ttl,
                 "approve_at": self.s.approval_link("mail", q.id), **({"already_queued": True} if again else {}),
@@ -2285,7 +2426,11 @@ class MailService:
                  selected: tuple[str, int | None] | None = None, queue_key: str | None = None) -> dict[str, Any]:
         """selected: (folder, uidvalidity) the caller just opened read-write on c with the uidvalidity checked, if any.
         queue_key: see _queue_checked."""
-        if not draft and self.s.require_approval and not self.s.local_mode:
+        waiting = bool(pending_files(msg))
+        if waiting and draft:
+            raise MailError("A draft cannot wait for a file. Pass the file's bytes in content_base64, or leave draft out so the "
+                            "message waits for the file and the owner's approval.")
+        if not draft and (self.s.require_approval or waiting) and not self.s.local_mode:
             return self._queue_checked(msg, followup, key=queue_key, c=c)
         raw = msg.as_bytes(policy=policy.SMTP)
         base = self._summary_of(msg)
@@ -2364,9 +2509,10 @@ class MailService:
             # The HTML alternative travels with the plain text and is what most mail apps show, so the approval
             # pages must be able to show it too: the source exactly as stored, and its visible text.
             "body_html": htm or "", "body_html_text": html_to_text(htm) if htm else "",
-            "attachments": list_attachments(msg) + [
+            "attachments": [x for x in list_attachments(msg) if x["index"] not in {w["index"] for w in pending_files(msg)}] + [
                 {"filename": "another text part", "content_type": p.get_content_type(), "size": declared_size(p)}
                 for p in others],
+            "pending_files": pending_files(msg), "added_files": added_files(msg),
             "is_reply": bool(msg["In-Reply-To"]),
             **(context if context is not None else self._approval_context(q)),
         }
@@ -2461,6 +2607,110 @@ class MailService:
                 for q in items:
                     out[q.id] = self._contexts[self._context_key(q)] = orig
 
+    def _prepare_uploads(self, attachments: list[dict[str, Any]] | None, draft: bool) -> tuple[list[dict[str, Any]] | None, list[dict[str, str]]]:
+        """Attachments without content_base64 become placeholders the owner or an upload fills in later. Each gets a random
+        upload token; only its hash goes into the message, the token itself only into this call's result."""
+        uploads: list[dict[str, str]] = []
+        out = []
+        for a in attachments or []:
+            if a.get("content_base64") is None:
+                name = safe_filename(a.get("filename")) or "attachment"
+                if not self.s.dashboard or self.s.local_mode:
+                    raise MailError(f"Attachment '{name}' has no content_base64. A file the owner adds later needs the dashboard "
+                                    "(a hosted server with DASHBOARD on). Pass the file's bytes base64-encoded instead.")
+                if draft:
+                    raise MailError("A draft cannot wait for a file. Pass the file's bytes in content_base64, or leave draft out so the "
+                                    "message waits for the file and the owner's approval.")
+                token = secrets.token_urlsafe(32)
+                if self.s.file_token_prefix:             # names this server to a proxy in front (a token never holds a '.')
+                    token = f"{self.s.file_token_prefix}.{token}"
+                a = {**a, "filename": name, "_pending": hashlib.sha256(token.encode()).hexdigest()}
+                uploads.append({"filename": name, "token": token})
+            out.append(a)
+        return (out if attachments else attachments), uploads
+
+    def _with_uploads(self, result: dict[str, Any], uploads: list[dict[str, str]]) -> dict[str, Any]:
+        if uploads and result.get("files_to_add"):
+            result["files_to_add"] = [{"filename": u["filename"], "upload_url": f"{self.s.public_url}/files/{u['token']}"} for u in uploads]
+        return result
+
+    def token_is_waiting(self, token: str) -> bool:
+        """Whether an upload token still names a placeholder. Checked before the upload body is read, so a stranger
+        cannot make the server swallow a whole file with no ticket at all."""
+        want = hashlib.sha256(token.encode()).hexdigest()
+        for q in self.outbox.pending():
+            msg = email.message_from_bytes(q.raw, policy=policy.default)
+            for part in iter_attachment_parts(msg):
+                held = part.get(PENDING_HEADER)
+                if held and hmac.compare_digest(str(held).strip(), want):
+                    return True
+        return False
+
+    def add_file(self, data: bytes, *, filename: str | None = None, content_type: str | None = None, item_id: str | None = None,
+                 index: int | None = None, token: str | None = None) -> tuple[QueuedMessage, dict[str, Any]]:
+        """Put a file into the placeholder waiting for it: the owner's (item_id and attachment index, from the dashboard) or an
+        agent's upload (token). The owner can also replace a file added before. The message is rebuilt with the file and gets
+        a new hash; nothing is sent."""
+        if not data:
+            raise MailError("The file is empty.")
+        if len(data) > self.s.max_attachment_bytes:
+            raise MailError(f"The file is {len(data)} bytes; the limit is {self.s.max_attachment_bytes} (MAX_ATTACHMENT_BYTES).")
+        want = hashlib.sha256(token.encode()).hexdigest() if token else None
+        for q in self.outbox.pending():
+            if item_id is not None and q.id != item_id:
+                continue
+            msg = email.message_from_bytes(q.raw, policy=policy.default)
+            for i, part in enumerate(iter_attachment_parts(msg)):
+                held, added = part.get(PENDING_HEADER), part.get(ADDED_HEADER)
+                held = str(held).strip() if held else None            # Python 3.11 keeps the folded header's leading space
+                if not (hmac.compare_digest(held, want) if want and held else not want and i == index and (held or added)):
+                    continue
+                asked = str(added) if added else part.get_filename() or "attachment"
+                name = safe_filename(filename) or asked
+                ctype = (content_type or "").split(";")[0].strip().lower()
+                if not re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+", ctype) or ctype in ("application/octet-stream", "application/x-www-form-urlencoded"):
+                    ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+                if ctype.startswith(("message/", "multipart/")):   # a file is never a container (same rule as _attach)
+                    ctype = "application/octet-stream"
+                maintype, _, subtype = ctype.partition("/")
+                part.clear_content()
+                del part[PENDING_HEADER], part[ADDED_HEADER]
+                part.set_content(data, maintype=maintype, subtype=subtype, disposition="attachment", filename=name)
+                part[ADDED_HEADER] = asked
+                new = self._store_rebuilt(q, msg)
+                return new, {"index": i, "filename": name, "size": len(data), "content_type": ctype, "asked": asked,
+                             "waiting": pending_files(msg)}
+        raise MailError("No file is waiting here: it was already added, or the message was sent, discarded or has expired.")
+
+    def remove_file(self, item_id: str, index: int) -> tuple[QueuedMessage, dict[str, Any]]:
+        """Take a file the owner or an upload added back out: its place waits for a file again. The new placeholder gets a
+        fresh token nobody holds, so an agent's old upload link stays used up and only the owner adds the next file."""
+        for q in self.outbox.pending():
+            if q.id != item_id:
+                continue
+            msg = email.message_from_bytes(q.raw, policy=policy.default)
+            parts = iter_attachment_parts(msg)
+            if not 0 <= index < len(parts) or not parts[index].get(ADDED_HEADER):
+                break
+            part = parts[index]
+            asked = str(part[ADDED_HEADER])
+            part.clear_content()
+            del part[ADDED_HEADER]
+            part.set_content(_placeholder_text(asked), maintype="application", subtype="x-icloud-mcp-pending",
+                             disposition="attachment", filename=asked)
+            part[PENDING_HEADER] = hashlib.sha256(secrets.token_urlsafe(32).encode()).hexdigest()
+            new = self._store_rebuilt(q, msg)
+            return new, {"index": index, "asked": asked, "waiting": pending_files(msg)}
+        raise MailError("There is no added file here to remove: the message was sent, discarded or has expired.")
+
+    def _store_rebuilt(self, q: QueuedMessage, msg: EmailMessage) -> QueuedMessage:
+        new = self.outbox.replace(q.id, q.sha256, msg.as_bytes(policy=policy.SMTP))
+        if new is None:
+            raise MailError("The message changed while the file was added. Reload the page and try again.")
+        with self._contexts_lock:
+            self._contexts.pop(self._context_key(q), None)
+        return new
+
     def release(self, item_id: str, *, warned: bool = False) -> dict[str, Any]:
         """Send a queued message. Called only from the owner's approval pages (the dashboard, /outbox), never from an MCP tool.
         warned: the page the owner approved it on said that they already sent a similar message."""
@@ -2474,11 +2724,18 @@ class MailService:
             if not self.s.allow_send:
                 raise MailError("Sending is disabled on this server (ALLOW_SEND=false).")
             msg = email.message_from_bytes(q.raw, policy=policy.default)
+            if waiting := pending_files(msg):
+                raise MailError("Not sent: this message still waits for " + ", ".join(w["filename"] for w in waiting) + ". Add the file first.")
+            raw = q.raw
+            if added := [p for p in iter_attachment_parts(msg) if p.get(ADDED_HEADER)]:
+                for p in added:                       # what the owner approved, without the server's own bookkeeping
+                    del p[ADDED_HEADER]
+                raw = msg.as_bytes(policy=policy.SMTP)
             recipients = self._check_recipients(msg)  # current allowlist / cap, not the ones at queue time
             with self.imap() as c:
                 draft = self._draft_of(q)
                 before = (lambda: self._check_not_sent(c, q, draft, warned)) if draft else None
-                result = self._send_and_file(c, msg, q.raw, recipients, q.followup, self._summary_of(msg), before=before)
+                result = self._send_and_file(c, msg, raw, recipients, q.followup, self._summary_of(msg), before=before)
                 if q.draft:
                     try:
                         self._trash_draft(c, q.draft)
@@ -2517,12 +2774,13 @@ class MailService:
         to_p, cc_p, bcc_p = parse_recipients(to, "to"), parse_recipients(cc, "cc"), parse_recipients(bcc, "bcc")
         if not to_p and not draft:
             raise MailError("'to' must contain at least one valid email address.")
+        attachments, uploads = self._prepare_uploads(attachments, draft)
         msg = build_message(
             sender=self._chosen_sender(from_address) or self.sender, to=to_p, cc=cc_p, bcc=bcc_p, subject=subject, text=body, html=body_html,
             signature=self.s.signature, attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
         )
-        if not draft and self.s.allow_send and self.s.require_approval and not self.s.local_mode:
-            return _with_layout(self._queue_checked(msg), body)          # only queued: no mailbox access needed here
+        if not draft and self.s.allow_send and (self.s.require_approval or uploads) and not self.s.local_mode:
+            return _with_layout(self._with_uploads(self._queue_checked(msg), uploads), body)   # only queued: no mailbox access needed
         with self.imap() as c:
             return _with_layout(self._deliver(c, msg, draft=draft), body)
 
@@ -2532,13 +2790,14 @@ class MailService:
             folder = self.resolve_folder(c, folder)
             raw, _, _, uv, _ = self._fetch_readable(c, folder, uid, readonly=False, uidvalidity=uidvalidity)   # a skeleton quotes the same
             original = email.message_from_bytes(raw, policy=policy.default)
+            attachments, uploads = self._prepare_uploads(attachments, draft)
             msg = build_reply(
                 original, sender=self._sender_for_reply(original), own=self.s.own_addresses, body=body, body_html=body_html, reply_all=reply_all, quote=quote,
                 to=parse_recipients(to, "to"), cc=parse_recipients(cc, "cc"), bcc=parse_recipients(bcc, "bcc"), signature=self.s.signature,
                 attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
             )
-            result = self._deliver(c, msg, draft=draft, followup={"folder": folder, "uid": uid, "flag": ANSWERED,
-                                                          "uidvalidity": uv}, selected=(folder, uv))
+            result = self._with_uploads(self._deliver(c, msg, draft=draft, followup={"folder": folder, "uid": uid, "flag": ANSWERED,
+                                                                              "uidvalidity": uv}, selected=(folder, uv)), uploads)
             result["in_reply_to"] = str(msg["In-Reply-To"])
             return _with_layout(result, body)
 
@@ -2554,13 +2813,14 @@ class MailService:
             to_p = parse_recipients(to, "to")
             if not to_p and not draft:
                 raise MailError("'to' must contain at least one valid email address.")
+            attachments, uploads = self._prepare_uploads(attachments, draft)
             msg = build_forward(
                 original, sender=self._chosen_sender(from_address) or self.sender, to=to_p, note=note, note_html=note_html, cc=parse_recipients(cc, "cc"), bcc=parse_recipients(bcc, "bcc"),
                 signature=self.s.signature, include_attachments=include_attachments, attachments=attachments,
                 max_attachment_bytes=self.s.max_attachment_bytes, plain_text_only=self.s.plain_text_only,
             )
-            return _with_layout(self._deliver(c, msg, draft=draft, followup={"folder": folder, "uid": uid, "flag": "$Forwarded",
-                                                                           "uidvalidity": uv}, selected=(folder, uv)), note)
+            return _with_layout(self._with_uploads(self._deliver(c, msg, draft=draft, followup={"folder": folder, "uid": uid, "flag": "$Forwarded",
+                                                                                               "uidvalidity": uv}, selected=(folder, uv)), uploads), note)
 
     @_retrying
     def awaiting_reply(self, days: int = 21, limit: int = 20) -> dict[str, Any]:

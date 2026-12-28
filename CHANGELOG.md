@@ -5,6 +5,21 @@ Update the Mac helper before the server whenever its version changes.
 
 ## Unreleased
 
+- **A mail can wait for a file.** An attachment with only a `filename` and no `content_base64` makes the mail wait for that
+  file, also with `SEND_REQUIRES_APPROVAL=false`. The tool result gives the owner a link to `/dashboard/attach/<id>`, where
+  they drop or choose the file and send the mail, and gives the agent an `upload_url` per file, so an agent with a shell can
+  send the raw bytes with `curl -T`. The file goes into the stored message, which gets a new hash: the owner approves what
+  actually goes out. `PUT /files/<token>` sits outside `/dashboard`, so a sign-in proxy in front of the server has to let
+  that path through; the token is its only key. Needs the dashboard. A client that opens links itself (URL elicitation,
+  MCP 2026-07-28) shows the owner the attach page directly; its retry gets the first answer and queues nothing twice. Until
+  the mail goes out, the owner can replace an added file there or remove it, which puts the empty slot back and locks Send
+  again. The agent's upload link stays used up, so only the owner adds the next file.
+  `FILE_TOKEN_PREFIX` starts every upload link with a name of your choice (`/files/<prefix>.<token>`), so one proxy in
+  front of several of these servers can send each upload to the right one by its path.
+- **A forwarded email attachment goes out as the mail it is.** When a message you forward carries an attached email, it is
+  now sent with its original bytes and headers untouched, so signatures such as DKIM still verify; before, it was written
+  in a form no reader could take apart again, and reading it back failed. An attached mail nested more than 20 levels deep
+  is refused with a clear error instead of failing. A mail file you attach yourself still goes out as a file, exactly as given.
 - **A reply to all no longer goes to your own other addresses.** Replies left out only the From address. They now leave out every
   address that is yours: the Apple ID, the mail logins and `OWNER_ADDRESSES`. `name@icloud.com`, `name@me.com` and `name@mac.com`
   count as one person, also for invitations, and `mail_find_correspondent` no longer lists you under another address. One you name
@@ -66,6 +81,7 @@ Update the Mac helper before the server whenever its version changes.
   `APPROVAL_LOCKED=true` refuses to start unless mail approval is on and the dashboard cannot turn it off.
 - **python-multipart 0.0.37 in the Docker image, for CVE-2026-149228**, about form bodies that take very long to parse. It is fixed
   in 0.0.35, which is now the oldest version pip and uvx install with this server.
+- **A client can hear that you approved or discarded a request.** With the MCP events extension (beta), a client polls for `approval.decided` and gets the `outbox_id`, the kind and the decision, so an agent learns your decision without asking you. Approved does not mean delivered, and a request that expires is not reported. An event never holds a text, subject, name or address. There is nothing to set up, and nothing changes for clients without events.
 
 ## 0.14.1
 
