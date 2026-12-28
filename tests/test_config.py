@@ -69,3 +69,10 @@ def test_the_origins_match_the_sign_in_clients(good):
 def test_the_apple_forms_of_one_mailbox_are_all_the_owner(good):
     own = dataclasses.replace(good, owner_addresses=("alias@example.com",)).own_addresses
     assert own == {"me@icloud.com", "me@me.com", "me@mac.com", "alias@example.com"}
+
+
+@pytest.mark.parametrize("prefix", ["a.b", "a/b", "x" * 17, "ä"])
+def test_the_upload_token_prefix_is_letters_and_digits_only(good, prefix):
+    with pytest.raises(SystemExit, match="FILE_TOKEN_PREFIX"):
+        dataclasses.replace(good, file_token_prefix=prefix).validate_for_server()
+    dataclasses.replace(good, file_token_prefix="alina2").validate_for_server()
