@@ -420,7 +420,10 @@ def attachment_bytes(part: email.message.Message) -> bytes:
         inner = part.get_payload()
         if isinstance(inner, list) and inner and isinstance(inner[0], email.message.Message):
             _check_nesting(_nesting_depth(inner[0]), part.get_filename() or "forwarded.eml")
-            body = inner[0].as_bytes(policy=_AS_RECEIVED)
+            try:
+                body = inner[0].as_bytes(policy=_AS_RECEIVED)
+            except RecursionError:      # rendering recurses per level; the depth check above should have caught it first
+                raise MailError(f"Attachment '{part.get_filename() or 'forwarded.eml'}' nests messages too deeply to send.") from None
         else:
             body = inner.encode("utf-8", "surrogateescape") if isinstance(inner, str) else b""
         cte = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
