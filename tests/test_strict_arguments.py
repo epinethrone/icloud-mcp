@@ -23,10 +23,6 @@ def call(mcp, name, args):
     return asyncio.run(mcp.call_tool(name, args))
 
 
-def call(mcp, name, args):
-    return asyncio.run(mcp.call_tool(name, args))
-
-
 @pytest.mark.parametrize("tool, args, hint", [
     ("calendar_delete_event", {"uid": "u1", "occurrence": "2026-12-30"}, "did you mean 'occurrence_start'"),
     ("mail_send_message", {"to": ["a@example.org"], "subject": "x", "body": "y", "is_draft": True}, "did you mean 'draft'"),
