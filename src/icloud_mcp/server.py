@@ -11,6 +11,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from difflib import get_close_matches
 from datetime import datetime
 import tempfile
 from pathlib import Path
@@ -24,7 +25,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ContentBlock, ElicitRequest, ElicitRequestURLParams, Icon, InputRequiredResult, TextContent, ToolAnnotations
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
@@ -94,6 +95,7 @@ TzName = Annotated[str | None, _d("IANA timezone for times without an offset, e.
 
 
 class PostalAddress(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     street: str = Field("", description="Street and house number; use a newline for a second line.")
     city: str = ""
     region: str = Field("", description="State, province or region, if the country uses one.")
@@ -565,6 +567,30 @@ def _protects_notes(s: Settings, *paths: str | None) -> None:
                               "never change. Ask the owner to edit it themselves.")
 
 
+class StrictServer(MCPServer):
+    """MCPServer that refuses a call it does not fully understand. The SDK drops arguments a tool does not have, so a wrong name
+    changed the meaning of a call without an error: an `occurrence` that was ignored edited or deleted the whole series."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        tool = self._tool_manager.get_tool(name)
+        if tool is None:
+            names = [t.name for t in self._tool_manager.list_tools()]
+            near = [RENAMED[name]] if RENAMED.get(name) in names else get_close_matches(name, names, 3, 0.6)
+            raise ToolError(f"Unknown tool: {clean(name)[:80]}." + (f" Did you mean {' or '.join(near)}?" if near else " It may be switched off on this server."))
+        known = {f.alias or n for n, f in tool.fn_metadata.arg_model.model_fields.items()}
+        extra = [k for k in arguments or {} if k not in known]
+        if extra:
+            hints = [f"'{clean(k)[:60]}'" + (f" (did you mean '{m[0]}'?)" if (m := _near_argument(k, known)) else "") for k in extra[:5]]
+            raise ToolError(f"{name} does not take {', '.join(hints)}. Nothing was done. It takes: {', '.join(sorted(known)) or 'no arguments'}.")
+        return await super().call_tool(name, arguments, context)
+
+
+def _near_argument(name: str, known: set[str]) -> list[str]:
+    low = name.lower()
+    part = sorted((k for k in known if len(low) > 2 and (k.startswith(low + "_") or k.endswith("_" + low) or low.endswith("_" + k))), key=len)
+    return part or get_close_matches(low, sorted(known), 1, 0.6)
+
+
 def create_server(s: Settings) -> tuple[MCPServer, OwnerOAuthProvider | None]:
     """The MCP server with its tools. In local mode (stdio) there is no OAuth provider and no web pages: the desktop client that
     starts the process is the only one talking to it."""
@@ -580,7 +606,7 @@ def create_server(s: Settings) -> tuple[MCPServer, OwnerOAuthProvider | None]:
     _error_ids = (s.username, s.email_address, s.imap_username, s.smtp_username, s.caldav_username, s.carddav_username)
     _audit, _audit_provider = None, None
     if s.local_mode:
-        mcp = MCPServer("iCloud", instructions=build_instructions(s))
+        mcp = StrictServer("iCloud", instructions=build_instructions(s))
         _register_tools(mcp, s)
         apply_tool_filter(mcp, s.tools)
         _finish(mcp, s)
@@ -603,7 +629,7 @@ def create_server(s: Settings) -> tuple[MCPServer, OwnerOAuthProvider | None]:
     have = {name for name in ("favicon.ico", "icon-180.png", "icon-32.png", "icon-192.png", "icon-512.png") if (_STATIC / name).is_file()}
     icons = ([Icon(src=f"{s.public_url}/icon.png", mime_type="image/png", sizes=["180x180"])] if "icon-180.png" in have else []) + \
             ([Icon(src=f"{s.public_url}/icon-32.png", mime_type="image/png", sizes=["32x32"])] if "icon-32.png" in have else [])
-    mcp = MCPServer("iCloud", instructions=build_instructions(s), auth_server_provider=provider, auth=auth,
+    mcp = StrictServer("iCloud", instructions=build_instructions(s), auth_server_provider=provider, auth=auth,
                     website_url=s.public_url, icons=icons or None)
     register_routes(mcp, provider, s)
 
