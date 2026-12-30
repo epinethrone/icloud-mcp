@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import importlib
 import ipaddress
 import logging
 import re
@@ -28,6 +29,8 @@ from .safety import compact, confirm_problem, warnings_for
 from .safety import confirm_token as make_confirm_token
 
 # caldav logs fragments of calendar data (titles, locations, attendees) when iCloud's iCalendar is non-standard.
+# caldav.lib.error sets this logger to WARNING when first imported, so import it before raising the level.
+importlib.import_module("caldav.lib.error")
 logging.getLogger("caldav").setLevel(logging.ERROR)
 log = logging.getLogger("icloud_mcp.cal")
 
