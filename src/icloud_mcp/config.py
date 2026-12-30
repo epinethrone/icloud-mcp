@@ -220,6 +220,7 @@ class Settings:
     imessage_allow_send: bool = False              # IMESSAGE_ALLOW_SEND: register imessage_send_message at all
     imessage_send_requires_approval: bool = True   # IMESSAGE_SEND_REQUIRES_APPROVAL: every iMessage waits for the owner (independent of mail)
     imessage_send_allowlist: tuple[str, ...] = ()  # IMESSAGE_SEND_ALLOWLIST: who may receive; empty = nobody, "*" = anyone
+    mail_auto_html: bool = False                  # MAIL_AUTO_HTML: build an HTML part from a light-Markdown body when no body_html is given
     warmup_on_start: bool = True  # WARMUP_ON_START: log in to mail, calendar and contacts in the background right after start
     tool_workers: int = 8         # TOOL_WORKERS: threads that run tool calls, so parallel calls do not queue behind each other
                                   # (Mac helper tools use a pool of their own, min(TOOL_WORKERS, 6), so they never hold these)
@@ -352,6 +353,7 @@ class Settings:
             imessage_allow_send=_bool("IMESSAGE_ALLOW_SEND", False),
             imessage_send_requires_approval=_bool("IMESSAGE_SEND_REQUIRES_APPROVAL", True),
             imessage_send_allowlist=tuple(x.strip() if x.strip() == "*" else _norm_handle(x) for x in _list("IMESSAGE_SEND_ALLOWLIST") if x.strip()),
+            mail_auto_html=_bool("MAIL_AUTO_HTML", False),
             warmup_on_start=_bool("WARMUP_ON_START", True),
             tool_workers=max(2, min(_int("TOOL_WORKERS", 8), 32)),
             agent_notes_file=_str("AGENT_NOTES_FILE"),

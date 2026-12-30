@@ -27,9 +27,11 @@ import re
 import secrets
 import smtplib
 import ssl
+import string
 import threading
 import time
 import unicodedata
+import urllib.parse
 from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -50,6 +52,7 @@ from .keepalive import TICKER
 from .matching import fuzzy_match_all, keyed, norm, similar_keyed
 from .safety import HIDDEN_NOTICE, HIDDEN_TEXT_WARNING, compact, confirm_problem, hidden_text, strip_hidden_html, warnings_for
 from .safety import confirm_token as make_confirm_token
+from .mdhtml import auto_html
 from .mailbulk import bulk_view, uid_chunks, uid_set
 from . import mailparts
 from .outbox import Outbox, OutboxFull, OutboxGone, QueuedMessage
@@ -624,9 +627,93 @@ def quote_text(text: str) -> str:
     return "\n".join(("> " + ln) if ln else ">" for ln in lines)
 
 
+_IMG_TAG = re.compile(r"<img\b[^<>]{0,4000}>", re.I)
+_CID_SRC = re.compile(r"\bsrc\s*=\s*[\"']?\s*cid:", re.I)
+
+
+_CID_REF = re.compile(r"""\bsrc\s*=\s*(?:"\s*cid:([^"]*)"|'\s*cid:([^']*)'|\s*cid:([^\s>"']*))""", re.I)
+
+
+def _cid_key(ref: str) -> str:
+    return urllib.parse.unquote(ref).strip().strip("<>").lower()
+
+
+def html_has_cid_refs(html: str | None) -> bool:
+    return bool(html) and bool(_CID_SRC.search(html))
+
+
+def _cid_key_raw(cid: str) -> str:
+    return cid.strip().strip("<>").strip()
+
+
+def _inline_parts_by_cid(original: EmailMessage) -> dict[str, Any]:
+    """Content-ID (lower case, no <>) -> part, for every non-multipart part of the original that has one."""
+    out: dict[str, Any] = {}
+    def visit(part: Any) -> None:
+        if part.get_content_type() == "message/rfc822":
+            return                                    # an attached message's own parts are not the original's
+        if part.is_multipart():
+            for child in part.iter_parts():
+                visit(child)
+            return
+        cid = part.get("Content-ID")
+        if cid is not None and part.get_content_maintype() == "image":
+            out.setdefault(_cid_key(str(cid)), part)
+
+    visit(original)
+    return out
+
+
+def _carry_cid_images(html: str, original: EmailMessage, max_bytes: int) -> tuple[str, list[tuple[Any, bytes]]]:
+    """One pass over the quoted HTML: an <img src="cid:..."> whose part is in the original (and fits the running byte cap
+    max_bytes) stays and its part is returned to be carried; every other cid image is removed. Parts are taken in
+    document order; a part that does not fit is skipped, later smaller ones may still fit."""
+    if not _CID_SRC.search(html):
+        return html, []
+    avail = {} if getattr(original, "_icloud_skeleton", False) else _inline_parts_by_cid(original)   # a skeleton has no bodies
+    carried: dict[str, tuple[Any, bytes]] = {}
+    refused: set[str] = set()
+    used = 0
+
+    def one(m: re.Match[str]) -> str:
+        nonlocal used
+        tag = m.group(0)
+        ref = _CID_REF.search(tag)
+        if ref is None:
+            return "" if _CID_SRC.search(tag) else tag
+        key = _cid_key(next(g for g in ref.groups() if g is not None))
+        if key in carried:
+            return tag
+        part = avail.get(key)
+        if part is None or key in refused:
+            return ""
+        try:
+            data = part.get_payload(decode=True) or b""
+        except Exception:  # noqa: BLE001
+            data = b""
+        if not data or used + len(data) > max_bytes:
+            refused.add(key)
+            return ""
+        used += len(data)
+        carried[key] = (part, data)
+        return tag
+
+    return _IMG_TAG.sub(one, html), list(carried.values())
+
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
 def _body_inner_html(html: str) -> str:
-    m = re.search(r"<body[^>]*>(.*)</body>", html, re.S | re.I)
-    return m.group(1) if m else html
+    low = html.translate(_ASCII_LOWER)                # length-preserving, so indices fit html; linear: first <body ...>, then the last </body> after it
+    start = low.find("<body")
+    if start < 0:
+        return html
+    gt = low.find(">", start)
+    end = low.rfind("</body>")
+    if gt < 0 or end < gt + 1:
+        return html
+    return html[gt + 1:end]
 
 
 def _sender_label(pairs: list[tuple[str, str]]) -> str:
@@ -754,13 +841,23 @@ def build_reply(
     _set_text(msg, text_out)
     if body_html is not None:
         html_out = body_html + _sig_html(signature)
+        inline_parts: list[tuple[Any, bytes]] = []
         if quote:
-            quoted = _body_inner_html(orig_html) if orig_html else f'<pre style="white-space:pre-wrap;font-family:inherit">{html_lib.escape(orig_text)}</pre>'
+            if orig_html:
+                quoted, inline_parts = _carry_cid_images(_body_inner_html(orig_html), original, max_attachment_bytes)
+            else:
+                quoted = f'<pre style="white-space:pre-wrap;font-family:inherit">{html_lib.escape(orig_text)}</pre>'
             html_out += (
                 f'<br><br><div>{html_lib.escape(attribution)}</div>'
                 f'<blockquote type="cite" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">{quoted}</blockquote>'
             )
         _add_html_alt(msg, html_out)
+        if inline_parts:                                  # alternative[plain, related[html, image...]]
+            html_part = msg.get_body(("html",))
+            for part, data in inline_parts:
+                fn = part.get_filename()
+                html_part.add_related(data, part.get_content_maintype(), part.get_content_subtype(), cid="<" + _cid_key_raw(str(part["Content-ID"])) + ">",
+                                      disposition="inline", **({"filename": fn} if fn else {}))
     for att in attachments or []:
         _attach(msg, att, max_attachment_bytes)
     return msg
@@ -2795,14 +2892,19 @@ class MailService:
             log.warning("Could not save %s to Drafts: %s", q.id, type(e).__name__)
             return False
 
+    def _auto_html(self, body: str | None, body_html: str | None) -> tuple[str | None, str | None]:
+        """(plain, html) for a new or changed message. Off unless MAIL_AUTO_HTML, and under MAIL_PLAIN_TEXT_ONLY, which refuses any HTML."""
+        return auto_html(body, body_html, self.s.mail_auto_html and not self.s.plain_text_only)
+
     def send(self, *, to, subject, body, body_html=None, cc=None, bcc=None, attachments=None, draft=False,
              from_address: str | None = None) -> dict[str, Any]:
         to_p, cc_p, bcc_p = parse_recipients(to, "to"), parse_recipients(cc, "cc"), parse_recipients(bcc, "bcc")
         if not to_p and not draft:
             raise MailError("'to' must contain at least one valid email address.")
         attachments, uploads = self._prepare_uploads(attachments, draft)
+        text, html_part = self._auto_html(body, body_html)
         msg = build_message(
-            sender=self._chosen_sender(from_address) or self.sender, to=to_p, cc=cc_p, bcc=bcc_p, subject=subject, text=body, html=body_html,
+            sender=self._chosen_sender(from_address) or self.sender, to=to_p, cc=cc_p, bcc=bcc_p, subject=subject, text=text, html=html_part,
             signature=self.s.signature, attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
         )
         if not draft and self.s.allow_send and (self.s.require_approval or uploads) and not self.s.local_mode:
@@ -2814,11 +2916,20 @@ class MailService:
               uidvalidity: int | None = None) -> dict[str, Any]:
         with self.imap() as c:
             folder = self.resolve_folder(c, folder)
-            raw, _, _, uv, _ = self._fetch_readable(c, folder, uid, readonly=False, uidvalidity=uidvalidity)   # a skeleton quotes the same
+            raw, _, _, uv, skeleton = self._fetch_readable(c, folder, uid, readonly=False, uidvalidity=uidvalidity)
             original = email.message_from_bytes(raw, policy=policy.default)
+            text, html_part = self._auto_html(body, body_html)
+            if skeleton and quote and html_part is not None and html_has_cid_refs(extract_bodies(original)[1]):
+                # A skeleton quotes the same text but lacks the inline images' bytes: fetch the whole message, unless the
+                # attachments are so big (over 4 x max_attachment_bytes) that the images would be dropped anyway.
+                root = self._recall(folder, uv, uid)
+                cap = self.s.max_attachment_bytes
+                if root is not None and sum(n.decoded_size() for n in root.leaves() if not n.ctype.startswith("text/")) <= 4 * cap:
+                    raw, _, _, uv = self._fetch_raw(c, folder, uid, readonly=False, uidvalidity=uidvalidity)
+                    original = email.message_from_bytes(raw, policy=policy.default)
             attachments, uploads = self._prepare_uploads(attachments, draft)
             msg = build_reply(
-                original, sender=self._sender_for_reply(original), own=self.s.own_addresses, body=body, body_html=body_html, reply_all=reply_all, quote=quote,
+                original, sender=self._sender_for_reply(original), own=self.s.own_addresses, body=text, body_html=html_part, reply_all=reply_all, quote=quote,
                 to=parse_recipients(to, "to"), cc=parse_recipients(cc, "cc"), bcc=parse_recipients(bcc, "bcc"), signature=self.s.signature,
                 attachments=attachments, max_attachment_bytes=self.s.max_attachment_bytes,
             )
@@ -2840,8 +2951,9 @@ class MailService:
             if not to_p and not draft:
                 raise MailError("'to' must contain at least one valid email address.")
             attachments, uploads = self._prepare_uploads(attachments, draft)
+            note_text, note_html_part = self._auto_html(note, note_html)
             msg = build_forward(
-                original, sender=self._chosen_sender(from_address) or self.sender, to=to_p, note=note, note_html=note_html, cc=parse_recipients(cc, "cc"), bcc=parse_recipients(bcc, "bcc"),
+                original, sender=self._chosen_sender(from_address) or self.sender, to=to_p, note=note_text, note_html=note_html_part, cc=parse_recipients(cc, "cc"), bcc=parse_recipients(bcc, "bcc"),
                 signature=self.s.signature, include_attachments=include_attachments, attachments=attachments,
                 max_attachment_bytes=self.s.max_attachment_bytes, plain_text_only=self.s.plain_text_only,
             )
@@ -3059,7 +3171,8 @@ class MailService:
             if body is None and body_html is None:
                 text, htm, signature = old_text or (html_to_text(old_html) if old_html else ""), None if self.s.plain_text_only else old_html, ""
             else:
-                text, htm, signature = (body if body is not None else ""), body_html, self.s.signature
+                new_text, htm = self._auto_html(body, body_html)
+                text, signature = (new_text if new_text is not None else ""), self.s.signature
             was = [a.lower() for _, a in keep("From")]
             sender = self._chosen_sender(from_address) or (
                 (self.s.display_name, self.senders[was[0]]) if len(was) == 1 and was[0] in self.senders else self.sender)
