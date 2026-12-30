@@ -3,6 +3,14 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
+## Unreleased
+
+- **`MAIL_AUTO_HTML` (off by default) sends a light-Markdown body as HTML too**, so lists, bold and links show as such in
+  mail apps. The plain-text part drops the `**` and `*` marks and writes a link as `text (url)`. Text is escaped, and a link
+  label that names another site is replaced by the link itself. A caller's own `body_html` is used unchanged.
+- **A reply keeps the inline images of the quoted mail** instead of leaving broken `cid:` references, within
+  `MAX_ATTACHMENT_BYTES`. This applies to every reply with an HTML part.
+
 ## 0.15.0
 
 - **A tool refuses an argument it does not have** and names the nearest one, instead of ignoring it. `calendar_update_event` with a
