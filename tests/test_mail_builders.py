@@ -118,16 +118,34 @@ def test_reply_without_quote():
     assert "wrote:" not in r.get_body(("plain",)).get_content()
 
 
-def test_reply_quotes_without_invisible_characters():
+def _quotes(text, html=None):
+    """The quote of a reply to a mail with this text, as (plain text, HTML)."""
     o = email.message.EmailMessage()
     o["From"], o["To"], o["Subject"], o["Message-ID"] = "Jane <jane@example.org>", "me@icloud.com", "Order", "<o@example.org>"
-    o.set_content("Two items:\n\u200bColour: red\n\u200b\n\ufeffSize: 7\n\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u2764\ufe0f\u200d\U0001f525\n")
-    o.add_alternative("<p>\u200bColour: red</p><p>\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645</p>", subtype="html")
-    r = build_reply(parse(o.as_bytes()), sender=ME, body="Thanks", body_html="<p>Thanks</p>")
-    text, html = extract_bodies(r)
-    assert "> Two items:\n> Colour: red\n>\n> Size: 7\n> \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u2764\ufe0f\u200d\U0001f525" in text
-    assert "<p>Colour: red</p><p>\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645</p>" in html
+    o.set_content(text)
+    o.add_alternative(html or f"<p>{text}</p>", subtype="html")
+    return extract_bodies(build_reply(parse(o.as_bytes()), sender=ME, body="Thanks", body_html="<p>Thanks</p>"))
+
+
+def test_reply_quotes_without_stray_zero_width_spaces():
+    text, html = _quotes("Two items:\n\u200bColour: red\n\u200b\n\ufeffSize:\u200b 7\n", "<p>\u200bColour: red</p><p>\ufeffSize:\u200b 7</p>")
+    assert "> Two items:\n> Colour: red\n>\n> Size: 7\n" in text and "<p>Colour: red</p><p>Size: 7</p>" in html
     assert reveal(text) == text            # so the approval page has nothing to warn about
+
+
+@pytest.mark.parametrize("words", [
+    "\u1781\u17d2\u1789\u17bb\u17c6\u200b\u1791\u17c5", "\u0e44\u0e1b\u200b\u0e1a\u0e49\u0e32\u0e19",                 # Khmer and Thai: where a line may break
+    "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\u2067\u05e9\u05dc\u05d5\u05dd\u2069 (1)", "\u200f\u05e9\u05dc\u05d5\u05dd",   # a joiner, an isolate, a mark
+    "\u2764\ufe0f\u200d\U0001f525", "\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f",         # a joined emoji and the flag of England
+], ids=["khmer", "thai", "persian", "isolate", "mark", "emoji", "flag"])
+def test_reply_quotes_what_scripts_and_emoji_need(words):
+    text, html = _quotes(words)
+    assert f"> {words}\n" in text and f"<p>{words}</p>" in html
+
+
+def test_text_hidden_in_a_quote_still_shows():
+    text, _ = _quotes("Hello" + "".join(chr(0xE0000 + ord(c)) for c in "code"))
+    assert "\u27e8U+E0063\u27e9" in reveal(text)
 
 
 def test_signature_precedes_quote():

@@ -8,9 +8,9 @@ Update the Mac helper before the server whenever its version changes.
 - **Changing a draft that waits for a file keeps it waiting.** With `DRAFT_WHILE_WAITING` on, `mail_update_draft` on the draft of such a
   mail made a version that could be approved without the file, or lost a file that was already added. It now keeps waiting, the
   upload link stays good, and an added file stays in.
-- **A reply no longer quotes invisible characters.** Zero-width spaces in a received mail were copied into the quote. The approval page
-  then warned about hidden characters the agent did not write, and Apple Mail showed the quote in pieces, each behind its own
-  "See More" link. Persian and Arabic joiners and emoji stay as they are.
+- **A reply no longer quotes stray zero-width spaces.** They were copied from the received mail into the quote. The approval page then
+  warned about hidden characters the agent did not write, and Apple Mail showed the quote in pieces, each behind its own "See More"
+  link. Emoji, direction marks and the zero-width spaces that Khmer, Thai, Lao and Burmese use stay as they are.
 
 ## 0.15.0
 
