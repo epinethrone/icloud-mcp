@@ -8,6 +8,7 @@ from icloud_mcp.mail import (
     MailError, build_forward, build_message, build_reply, extract_bodies, forward_subject, list_attachments,
     parse_addrs, recipient_allowed, reply_subject,
 )
+from icloud_mcp.safety import reveal
 
 ME = ("Me Myself", "me@icloud.com")
 
@@ -115,6 +116,18 @@ def test_reply_html_is_multipart_alternative_with_blockquote():
 def test_reply_without_quote():
     r = build_reply(ORIG, sender=ME, body="short", quote=False)
     assert "wrote:" not in r.get_body(("plain",)).get_content()
+
+
+def test_reply_quotes_without_invisible_characters():
+    o = email.message.EmailMessage()
+    o["From"], o["To"], o["Subject"], o["Message-ID"] = "Jane <jane@example.org>", "me@icloud.com", "Order", "<o@example.org>"
+    o.set_content("Two items:\n\u200bColour: red\n\u200b\n\ufeffSize: 7\n\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u2764\ufe0f\u200d\U0001f525\n")
+    o.add_alternative("<p>\u200bColour: red</p><p>\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645</p>", subtype="html")
+    r = build_reply(parse(o.as_bytes()), sender=ME, body="Thanks", body_html="<p>Thanks</p>")
+    text, html = extract_bodies(r)
+    assert "> Two items:\n> Colour: red\n>\n> Size: 7\n> \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u2764\ufe0f\u200d\U0001f525" in text
+    assert "<p>Colour: red</p><p>\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645</p>" in html
+    assert reveal(text) == text            # so the approval page has nothing to warn about
 
 
 def test_signature_precedes_quote():
