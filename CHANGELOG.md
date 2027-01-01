@@ -3,6 +3,12 @@
 What changed in each release, newest first. The GitHub release notes carry the full detail and the upgrade steps.
 Update the Mac helper before the server whenever its version changes.
 
+## Unreleased
+
+- **Changing a draft that waits for a file keeps it waiting.** With `DRAFT_WHILE_WAITING` on, `mail_update_draft` on the draft of such a
+  mail made a version that could be approved without the file, or lost a file that was already added. It now keeps waiting, the
+  upload link stays good, and an added file stays in.
+
 ## 0.15.0
 
 - **A tool refuses an argument it does not have** and names the nearest one, instead of ignoring it. `calendar_update_event` with a
