@@ -96,6 +96,16 @@ def clean(value: str) -> str:
     return value if value.isascii() else _INVISIBLE.sub("", _STRAY_SELECTOR.sub("", value))
 
 
+# A zero-width space marks where a line may break in Khmer, Thai, Lao and Burmese, which write no spaces. Elsewhere it does nothing.
+_IDLE_SPACE = re.compile(f"(?<![{_JOINING}])\u200b|\ufeff")
+
+
+def drop_idle_spaces(value: str) -> str:
+    """The text without zero-width spaces and byte order marks that do nothing. Everything else stays, so text hidden another way
+    still gets its warning."""
+    return _IDLE_SPACE.sub("", value)
+
+
 def reveal(value: Any) -> Any:
     """The same text, or lists and dicts of it, with every character a reader cannot see written as its code point."""
     if isinstance(value, str):

@@ -48,7 +48,7 @@ from . import callctx
 from .config import CONNECT_TIMEOUT, LOGOUT_TIMEOUT, PROBE_TIMEOUT, READ_TIMEOUT, Settings
 from .keepalive import TICKER
 from .matching import fuzzy_match_all, keyed, norm, similar_keyed
-from .safety import HIDDEN_NOTICE, HIDDEN_TEXT_WARNING, compact, confirm_problem, hidden_text, strip_hidden_html, warnings_for
+from .safety import HIDDEN_NOTICE, HIDDEN_TEXT_WARNING, compact, confirm_problem, drop_idle_spaces, hidden_text, strip_hidden_html, warnings_for
 from .safety import confirm_token as make_confirm_token
 from .mailbulk import bulk_view, uid_chunks, uid_set
 from . import mailparts
@@ -743,8 +743,8 @@ def build_reply(
     orig_refs = _hdr(original, "References") or _hdr(original, "In-Reply-To") or ""
     references = " ".join(x for x in (orig_refs, orig_id) if x) or None
 
-    orig_text, orig_html = extract_bodies(original)
-    orig_text = orig_text or ""
+    # Zero-width spaces in a quote set off the approval page's hidden-character warning, and Apple Mail shows the quote in pieces.
+    orig_text, orig_html = (drop_idle_spaces(t or "") for t in extract_bodies(original))
     attribution = _attribution(original)
 
     text_out = body + _sig_text(signature)
